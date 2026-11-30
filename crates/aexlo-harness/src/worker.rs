@@ -238,8 +238,31 @@ fn protocol_stdout() -> Result<std::fs::File> {
 	}
 }
 
+/// Let a plugin crash end the worker instead of opening a crash dialog.
+///
+/// An access violation is not caught (see `seh_call.cpp`); the client sees
+/// the worker exit and reports a crash. Without `SEM_NOGPFAULTERRORBOX`,
+/// Wine attaches winedbg and shows its crash dialog instead, which keeps the
+/// worker alive until someone closes it: the run times out, and killing the
+/// worker waits on the dialog too.
+#[cfg(windows)]
+fn suppress_crash_dialogs() {
+	const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
+	#[link(name = "kernel32")]
+	unsafe extern "system" {
+		fn GetErrorMode() -> u32;
+		fn SetErrorMode(mode: u32) -> u32;
+	}
+	// SAFETY: both only read or set this process's error mode flags.
+	unsafe {
+		SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+	}
+}
+
 /// Run the worker loop until stdin closes or a `shutdown` arrives.
 pub fn serve() -> Result<()> {
+	#[cfg(windows)]
+	suppress_crash_dialogs();
 	let out = Arc::new(Mutex::new(protocol_stdout()?));
 	let cancel = Arc::new(AtomicBool::new(false));
 	// The worker is its own process: the host is ours to fix.
