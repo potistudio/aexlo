@@ -19,6 +19,9 @@ image = { workspace = true, features = ["png"] }
 
 [dev-dependencies]
 criterion = { workspace = true }
+blake3 = "1"
+sha2 = "0.10.9"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [[bench]]
 name = "render_matrix"
@@ -37,4 +40,9 @@ harness = false
 # Pure CPU pixel-conversion micro-bench; needs no plugin.
 [[bench]]
 name = "rgba"
+harness = false
+
+# Candidate digests for the AEGP Hash Suite; needs no plugin.
+[[bench]]
+name = "hash"
 harness = false
