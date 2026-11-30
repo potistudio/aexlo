@@ -24,6 +24,11 @@
 /// assert_eq!(ntsc.seconds(), 10.0 * 1001.0 / 30000.0);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+	feature = "serde",
+	derive(serde::Serialize, serde::Deserialize),
+	serde(into = "(i32, i32, u32)", try_from = "(i32, i32, u32)")
+)]
 pub struct Time {
 	value: i32,
 	step: i32,
@@ -142,6 +147,22 @@ impl Default for Time {
 	/// Frame 0 of a 30 fps comp, where a freshly loaded instance starts.
 	fn default() -> Self {
 		Self::frame(0, 30)
+	}
+}
+
+/// `(value, step, scale)`, as [`Time::into_parts`] returns them.
+impl From<Time> for (i32, i32, u32) {
+	fn from(time: Time) -> Self {
+		time.into_parts()
+	}
+}
+
+/// [`Time::new`], failing where it returns `None`.
+impl TryFrom<(i32, i32, u32)> for Time {
+	type Error = &'static str;
+
+	fn try_from((value, step, scale): (i32, i32, u32)) -> Result<Self, Self::Error> {
+		Self::new(value, step, scale).ok_or("a Time needs a positive step and scale")
 	}
 }
 

@@ -25,6 +25,9 @@ default-target = "aarch64-apple-darwin"
 [features]
 # Colored stdout tracing of every suite call (see `core::diagnostics`).
 diagnostics = ["dep:chrono", "dep:colored"]
+# Serialize and Deserialize for the values a host sends to another process
+# (`aexlo-bridge`): ParamValue, ParamKind, PixelDepthKind and Time.
+serde = ["dep:serde"]
 
 [dependencies]
 ab_glyph = "0.2.32"
@@ -35,6 +38,7 @@ colored = { workspace = true, optional = true }
 dlopen2 = "0.8.2"
 log = { workspace = true }
 rayon = "1.12.0"
+serde = { workspace = true, optional = true }
 thiserror = "2.0.18"
 tiny-skia = { version = "0.11.4", default-features = false, features = [
 	"std",
