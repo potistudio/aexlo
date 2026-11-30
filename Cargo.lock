@@ -154,9 +154,9 @@ dependencies = [
  "metal",
  "objc",
  "rayon",
- "sha2",
  "thiserror 2.0.18",
  "tiny-skia",
+ "xxhash-rust",
 ]
 
 [[package]]
