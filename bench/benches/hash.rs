@@ -1,10 +1,10 @@
 //! Benchmark for the 128-bit digest behind `AEGP_HashSuite1`.
 //!
-//! `crates/aexlo/src/suites/hash.rs` hashes plugin bytes with SHA-256 and keeps
-//! the first 16 bytes as an `AEGP_GUID`. This compares that against BLAKE3,
-//! XXH3-128, and two seeded `DefaultHasher` (SipHash) passes, each producing the
-//! same `[i32; 4]` shape, for both `AEGP_CreateHashFromPtr` (create) and
-//! `AEGP_HashMixInPtr` (mix, which also folds in the previous GUID).
+//! `crates/aexlo/src/suites/hash.rs` hashes plugin bytes with XXH3-128 into an
+//! `AEGP_GUID`. This compares that against SHA-256, BLAKE3, and two seeded
+//! `DefaultHasher` (SipHash) passes, each producing the same `[i32; 4]` shape,
+//! for both `AEGP_CreateHashFromPtr` (create) and `AEGP_HashMixInPtr` (mix,
+//! which also folds in the previous GUID).
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use sha2::{Digest, Sha256};
@@ -12,6 +12,7 @@ use std::hash::{DefaultHasher, Hasher};
 use std::hint::black_box;
 
 type Guid = [i32; 4];
+type Candidate = (&'static str, fn(&[u8], Option<&Guid>) -> Guid);
 
 fn words(bytes: &[u8]) -> Guid {
 	let mut out = [0; 4];
@@ -43,15 +44,20 @@ fn blake3(data: &[u8], prev: Option<&Guid>) -> Guid {
 	words(hasher.finalize().as_bytes())
 }
 
+/// Mirrors `suites/hash.rs`: one-shot for create, streaming for mix.
 fn xxh3(data: &[u8], prev: Option<&Guid>) -> Guid {
-	let mut hasher = xxhash_rust::xxh3::Xxh3::new();
-	if let Some(prev) = prev {
-		for word in prev {
-			hasher.update(&word.to_le_bytes());
+	let digest = match prev {
+		None => xxhash_rust::xxh3::xxh3_128(data),
+		Some(prev) => {
+			let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+			for word in prev {
+				hasher.update(&word.to_le_bytes());
+			}
+			hasher.update(data);
+			hasher.digest128()
 		}
-	}
-	hasher.update(data);
-	words(&hasher.digest128().to_le_bytes())
+	};
+	words(&digest.to_le_bytes())
 }
 
 fn siphash(data: &[u8], prev: Option<&Guid>) -> Guid {
@@ -70,8 +76,12 @@ fn siphash(data: &[u8], prev: Option<&Guid>) -> Guid {
 	words(&bytes)
 }
 
-const CANDIDATES: [(&str, fn(&[u8], Option<&Guid>) -> Guid); 4] =
-	[("sha256", sha256), ("blake3", blake3), ("xxh3_128", xxh3), ("siphash_x2", siphash)];
+const CANDIDATES: [Candidate; 4] = [
+	("sha256", sha256),
+	("blake3", blake3),
+	("xxh3_128", xxh3),
+	("siphash_x2", siphash),
+];
 
 const SIZES: [usize; 7] = [16, 64, 256, 1024, 16 * 1024, 256 * 1024, 4 * 1024 * 1024];
 
