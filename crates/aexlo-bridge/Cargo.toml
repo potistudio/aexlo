@@ -1,0 +1,20 @@
+[package]
+name = "aexlo-bridge"
+description = "Drive After Effects plugins hosted by aexlo in another process, such as a Windows build under Wine."
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+authors = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+publish = false
+
+[[bin]]
+name = "aexlo-bridge"
+path = "src/main.rs"
+
+[dependencies]
+aexlo = { workspace = true, features = ["serde"] }
+bincode = { version = "2.0.1", features = ["serde"] }
+libc = "0.2.186"
+serde = { workspace = true }
