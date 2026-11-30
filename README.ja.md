@@ -52,7 +52,7 @@ After Effects 自体がプラグインに提供するインターフェースで
 - Windows x64 または macOS arm64
 
 > [!NOTE]
-> After Effects プラグインは Windows と macOS のみを対象としているため、現在 Linux はサポートしていません。
+> After Effects プラグインは Windows と macOS のみを対象としているため、現在 Linux はサポートしていません。実験的に [Wine を使って](https://github.com/potistudio/aexlo/blob/master/docs/wine.ja.md) Linux で Windows のプラグインを動かせます。
 
 ### ライブラリとして使う
 
