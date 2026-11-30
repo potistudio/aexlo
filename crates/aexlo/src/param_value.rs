@@ -4,6 +4,7 @@
 ///
 /// New parameter types get new variants, so matches need a wildcard arm.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ParamValue {
 	/// `PF_Param_FLOAT_SLIDER` - a floating-point slider value.
@@ -83,6 +84,7 @@ impl ParamValue {
 /// kinds [`ParamValue`] does not carry a value for (layers, groups, buttons,
 /// arbitrary data, ...). See [`PluginInstance::param_kind`](crate::PluginInstance::param_kind).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ParamKind {
 	/// `PF_Param_LAYER` - index 0 is the effect's own input layer; others are

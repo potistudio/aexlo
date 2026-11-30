@@ -15,6 +15,7 @@ pub use layer::*;
 /// A closed set: these are the only depths the After Effects SDK defines, so
 /// this enum is deliberately exhaustive and matches need no wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PixelDepthKind {
 	/// 8 bpc, `u8` channels ([`Depth8`]).
 	U8,
