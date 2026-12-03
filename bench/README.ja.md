@@ -15,7 +15,8 @@
 ## 実行
 
 ```sh
-# 既定：選定済みのプラグイン（FillColor、SDK_Noise、DeepGlow2）を全解像度で計測
+# 既定：選定済みのプラグイン（FillColor、SDK_Noise、DeepGlow2、BitonicPixelSorter。
+# ローカルにないものはスキップ。リポジトリ同梱は SDK_Noise のみ）を全解像度で計測
 cargo bench -p aexlo-bench
 
 # ターゲットを 1 つ指定
@@ -30,7 +31,7 @@ cargo bench -p aexlo-bench --bench summary
 
 | 変数 | 意味 | 例 |
 | --- | --- | --- |
-| `AEXLO_BENCH_PLUGINS` | フィクスチャ名**または**プラグインの絶対パスをカンマで区切った一覧。`all` は同梱の全フィクスチャ。 | `all` · `SDK_Noise,DeepGlow2` · `/abs/MyFx.plugin` |
+| `AEXLO_BENCH_PLUGINS` | フィクスチャ名**または**プラグインの絶対パスをカンマで区切った一覧。`all` は `fixtures/plugins/<platform>/` にある全プラグイン。 | `all` · `SDK_Noise,DeepGlow2` · `/abs/MyFx.plugin` |
 | `AEXLO_BENCH_RESOLUTIONS` | 計測する解像度名をカンマで区切った一覧。 | `1080p,4k` |
 | `AEXLO_BENCH_PARAMS` | パラメーターのスイープ：`Name=v1,v2;Other=v3,v4`。各組み合わせを計測します。名前は宣言されたパラメーター名と大文字小文字を区別せず照合し、値は数値です。 | `Radius=100,500,1000` |
 | `AEXLO_BENCH_INPUT` | 入力フレームとして渡す画像の**絶対**パス（各解像度にリサイズ）。既定は生成したグラデーション。 | `/abs/footage.png` |
@@ -62,10 +63,10 @@ AEXLO_BENCH_PLUGINS=all AEXLO_BENCH_OUT=/tmp/aexlo cargo bench -p aexlo-bench --
 
 ## 補足・制約
 
-- **8 ビットのみ。** 公開入力 API（`set_input` / `Layer<Depth8>`）は 8 ビットのピクセルのみを受け付けるため、*解像度*はスイープできますが、*ビット深度*はスイープできません。16/32 ビットの入力経路が実装されたら、[`src/lib.rs`](src/lib.rs) の `synthetic_input` に深度の軸を追加します。
-- **GPU 経路は同梱のフィクスチャでは未検証です。** いずれも `PF_OutFlag2_SUPPORTS_GPU_RENDER_F32` を宣言していないため、`gpu` モードはこのフラグを宣言する外部プラグインでのみ有効になります。比較のコードはありますが、ローカルで検証できる対象がありません。
-- **`AEXLO_BENCH_INPUT` は絶対パスにしてください。** ベンチマークのバイナリは `benches/` クレートのディレクトリを作業ディレクトリとして実行されるため、相対パスはそこを基準に解決されます（読み込みに失敗すると警告し、生成した入力にフォールバックします）。
-- **プラグインのクラッシュで実行全体が中断することがあります。** プラグインはプロセス内で実行するため、巻き戻しできないパニック（SIGABRT）が発生するとベンチマークプロセスも終了します。回復可能なレンダリング・読み込みの*エラー*は警告を出してスキップしますが、クラッシュは回復できません。問題が判明しているプラグインを避けるには、`AEXLO_BENCH_PLUGINS` で対象を絞ってください。e2e の `render_one` ハーネスのような、プラグインごとの完全なプロセス分離は、今後の追加候補です。
+- **`aexlo-bench` は 8 ビットのみ。** `aexlo` 本体の公開 API（`set_input_layer::<D: PixelDepth>`）や `aexlo.toml` プリセットを使う `aexlo bench` は 8・16・32 bpc に対応していますが、`aexlo-bench` 自体は現在 8 ビット入力のみを渡し、*ビット深度*ではなく*解像度*をスイープします。
+- **GPU 経路は同梱の `SDK_Noise` では実行されません。** `PF_OutFlag2_SUPPORTS_GPU_RENDER_F32` を宣言していないため、`gpu` モードはこのフラグを宣言するプラグインでのみ有効になります。
+- **`AEXLO_BENCH_INPUT` は絶対パスにしてください。** ベンチマークのバイナリは `bench/` クレートのディレクトリを作業ディレクトリとして実行されるため、相対パスはそこを基準に解決されます（読み込みに失敗すると警告し、生成した入力にフォールバックします）。
+- **プラグインのクラッシュで実行全体が中断することがあります。** プラグインはプロセス内で実行するため、回復できないクラッシュが発生するとベンチマークプロセスも終了します。回復可能なレンダリング・読み込みの*エラー*は警告を出してスキップしますが、クラッシュは回復できません。問題のあるプラグインを避けるには `AEXLO_BENCH_PLUGINS` で対象を絞るか、`aexlo worker` サブプロセスで分離実行する `aexlo bench` を使用してください。
 
 ## 共通の計測ループ
 

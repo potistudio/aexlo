@@ -12,7 +12,7 @@ description of "render this plugin under these conditions" that drives
 **tests**, **benchmarks** and **previews** alike, plus host-side checks that
 After Effects itself cannot offer.
 
-Today the pieces exist but do not share an input format:
+Before this toolkit (M1–M7), the pieces existed without a shared input format:
 
 | Use     | Existing                                                         | Gap                                                     |
 | ------- | ---------------------------------------------------------------- | ------------------------------------------------------- |
@@ -33,7 +33,7 @@ Today the pieces exist but do not share an input format:
 
 ### Non-goals
 
-- Emulating the AE application (projects, `.ffx` presets, UI panels).
+- Emulating the AE application (`.aep` project files, `.ffx` presets, UI panels).
   aexlo stays a host for plugin instances.
 - Pixel-exact parity with AE by default. Parity is opt-in through
   AE-sourced goldens (§8.4).
@@ -85,8 +85,8 @@ knows about manifests.
 
 `aexlo` exposes **mechanisms** (events, allocation policy, depth I/O); the
 harness implements **policy** (what counts as a failure, tolerances, files).
-`crates/aexlo/src/preview.rs` (PNG writing, `AEXLO_PREVIEW`)
-violates this and moves to `aexlo_harness::preview` (§13).
+Preview helpers (PNG writing, `AEXLO_PREVIEW`) accordingly live in
+`aexlo_harness::preview` rather than `aexlo` (§13).
 
 ## 4. Manifest: `aexlo.toml`
 
@@ -334,9 +334,9 @@ impl PluginInstance {
 - `Calls` adds per-suite-call events. It is costly and opt-in; benches never
   use it.
 - Events are attributed through the instance reachable from `effect_ref`.
-  Calls with no reachable instance (ANSI callbacks, calls from iterate worker
-  threads) are attributed through a thread-local set during command dispatch,
-  and propagated to the iterate pool.
+  Calls on the dispatching thread with no reachable instance (such as ANSI
+  callbacks) are attributed through a thread-local set during command dispatch.
+  (Per §17, calls from iterate worker threads are not attributed.)
 - The existing `diagnostics` feature becomes one `Observer` implementation
   that logs.
 

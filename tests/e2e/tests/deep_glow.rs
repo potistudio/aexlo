@@ -1,5 +1,6 @@
-//! End-to-end coverage of `DeepGlow2`. The fixture is unlicensed, so it draws
-//! its diagonal watermark; the checks below stay clear of the diagonals.
+//! End-to-end coverage of `DeepGlow2`. The fixture is tested in unactivated
+//! trial mode, so it draws its diagonal trial watermark; the checks below stay
+//! clear of the diagonals.
 //!
 //! Parameter indices: [24] Radius.
 

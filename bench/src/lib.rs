@@ -8,12 +8,14 @@
 //!
 //! # Pointing the platform at arbitrary plugins
 //!
-//! By default the harness benchmarks a small curated set of bundled fixtures.
-//! Override the selection at runtime via environment variables:
+//! By default the harness benchmarks a small curated set of fixtures present in
+//! `fixtures/plugins/<platform>/` (only `SDK_Noise` is bundled; missing names
+//! are skipped). Override the selection at runtime via environment variables:
 //!
 //! * `AEXLO_BENCH_PLUGINS` -- comma-separated list of plugin names (resolved
 //!   against the fixtures directory) or absolute paths to `.plugin`/`.aex`
-//!   artifacts. The special value `all` benchmarks every bundled fixture.
+//!   artifacts. The special value `all` benchmarks every plugin in
+//!   `fixtures/plugins/<platform>/`.
 //! * `AEXLO_BENCH_RESOLUTIONS` -- comma-separated list of resolution names
 //!   (see [`ALL_RESOLUTIONS`]) to restrict the sweep, e.g. `1080p,4k`.
 //! * `AEXLO_BENCH_PARAMS` -- parameter sweep, `Name=v1,v2;Other=v3,v4`

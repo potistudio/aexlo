@@ -4,12 +4,12 @@
 
 初めてこのリポジトリを使う場合は、[はじめに](docs/getting-started.ja.md)を読んでから、[サンプル](examples/README.ja.md)、GUI、[検証用 playground](playground/README.ja.md)を試してください。
 
-> After Effects の外で After Effects プラグイン（.aex）を読み込み、実行し、レンダリングします。
+> After Effects の外で After Effects プラグイン（`.aex` / `.plugin`）を読み込み、実行し、レンダリングします。
 
 ## 概要
 
-**aexlo** は、After Effects のプラグインランタイムをエミュレートする Rust クレートです。
-After Effects 自体がプラグインに提供するインターフェースである AE Plugin SDK を再実装することで、`.aex` プラグインを読み込み、レンダリングします。
+**aexlo** は、After Effects のプラグインランタイムをエミュレートする独立した Rust クレートです。
+After Effects のプラグイン SDK におけるホスト側インターフェースの一部を実装することで、`.aex`（Windows）および `.plugin`（macOS）プラグインを読み込み、レンダリングします。
 
 既定では、UI やアプリケーションのコールバックなど、ホストに依存する機能にはヘッドレスホストが応答します。
 これらの機能をどう上書きし、独自のアプリケーションにどう組み込むかを自由に制御できます。
@@ -17,10 +17,10 @@ After Effects 自体がプラグインに提供するインターフェースで
 
 ## 背景
 
-**Adobe After Effects** は、世界で最も広く使われている動画編集ソフトであり、強力なプラグインが数多く開発されています。
-しかし、これらのプラグインはいずれも After Effects 内でのみ動作するように設計されています。
+**Adobe After Effects** は、コンポジット・モーショングラフィックス・VFX の分野で広く使われているソフトウェアであり、豊富なプラグインのエコシステムがあります。
+しかし、これらのプラグインの多くは After Effects のプラグインホストインターフェースに依存しており、After Effects や互換ホストアプリケーションの外でそのまま実行することはできません。
 
-**aexlo** は After Effects のプラグインランタイムをエミュレートし、AE プラグインを After Effects の外で実行できるようにします。Wine が Linux 上で Windows アプリケーションを実行する仕組みに似ています。
+**aexlo** は After Effects のプラグインランタイムをエミュレートし、対応する AE プラグインを After Effects の外で実行できるようにします。Wine が Linux 上で Windows アプリケーションを実行する仕組みに似ています。
 
 ## 想定ユーザー
 
@@ -31,7 +31,7 @@ After Effects 自体がプラグインに提供するインターフェースで
 ## 機能
 
 - After Effects の外で After Effects プラグインを読み込み、GPU、smart、legacy の各経路、8・16・32 bpc でレンダリングします。
-- エフェクトをテキストレイヤーやシェイプレイヤーに置けるので、グリフやパスのデータを使うエフェクト（Discotext、Extrude）がそれを読めます。マスクも渡せます。
+- エフェクトをテキストレイヤーやシェイプレイヤーに置けるので、グリフやパスのデータを使うエフェクト（例：Discotext、Extrude）がそれを読めます。マスクも渡せます。
 - エフェクトの周囲のプロジェクト（コンポジション、レイヤー、トランスフォーム、レイヤー時間）を渡せます。
 - パラメーターにキーフレームを設定できます。プラグインがどの API で読んでも、同じ時刻なら同じ値です。
 - コマンド、スイート呼び出し、プラグインが求めたが aexlo が対応していない機能を観測できます。
@@ -235,13 +235,13 @@ aexlo compat fixtures/plugins/macos --baseline compat.json   # 悪化があれ�
 ```
 
 詳しくは [docs/compat.ja.md](docs/compat.ja.md) を参照してください。
-全シナリオを通るプラグインは[互換プラグイン](docs/compatible-plugins.ja.md)に一覧があります。
+`compat` で実行カバレッジ 100% に達したプラグイン（After Effects との画素比較は含みません）は[互換プラグイン](docs/compatible-plugins.ja.md)に一覧があります。
 
 ## 実装の進捗
 
 ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣀ 89% (33/37)
 
-> ○ 実装済み / △ 一部実装 / × 未実装
+> ○ スイートの関数を実装済み（下記のホスト側制限がある場合があります） / △ 一部実装 / × 未実装
 
 | CB Suites          | Effect Suites                    | Adv Effect Suites | その他            |
 | ------------------ | -------------------------------- | ----------------- | ----------------- |
@@ -267,7 +267,7 @@ aexlo compat fixtures/plugins/macos --baseline compat.json   # 悪化があれ�
 
 ○ Batch Sampling：After Effects と同じく、スイートの関数はすべて NULL です（SDK では After Effects 7.0 で廃止）。画素単位のサンプラーは使えます。
 ○ Param Utils：状態は、指定された範囲の値、レイヤーの画素、その範囲のマスク、任意データを対象にします。任意データは、ホストが値を受け取るとき（セットアップ後と、プラグインが値を変えるコマンドの後）にプラグインが flatten した内容で比べます。`AUTOMATIC_WIDE_TIME_INPUT` のエフェクトでは、それまでのチェックアウトが届いた時刻まで範囲を広げます。レイヤーの画像は 1 枚なので、埋め込み側が別フレーム用の画像を設定すると変化として扱います。
-○ World Transform：After Effects 2026 と同じ合成をします。全モードを 8・16・32 bpc で測った probe のトレースと照合し、32 bpc は完全一致、8・16 bpc は数階調以内です。例外は、ディザ合成の乱数パターン（規則は After Effects と同じで、乱数は aexlo 独自）と、両方のレイヤーが半透明な部分の色相・彩度・輝度です。`composite_rect` は After Effects と同じく描画モードを無視し、どのワールドも 8 bpc として扱います。
+○ World Transform：After Effects 2026 で全モードを 8・16・32 bpc で測った probe のトレースと照合しており、以下の例外を除いて 32 bpc は完全一致、8・16 bpc は数階調以内です。例外は、ディザ合成の乱数パターン（規則は After Effects と同じで、乱数は aexlo 独自）と、両方のレイヤーが半透明な部分の色相・彩度・輝度です。`composite_rect` は After Effects と同じく描画モードを無視し、どのワールドも 8 bpc として扱います。
 × PF Utility：AEGP Utility とは別のスイートです。取得はできますが、関数はすべてエラーを返すスタブです。
 △ Channel：レイヤーは通常の 2D 画像であり、補助チャンネルはないものとして応答します。
 未実装のコールバックは、成功を装わずエラーを返します。
@@ -277,7 +277,7 @@ aexlo compat fixtures/plugins/macos --baseline compat.json   # 悪化があれ�
 
 ⣿⣿⣶⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ 14% (5/36)
 
-実装済み 5、一部実装 22、未実装 9 です。
+実装済み 5、一部実装 23、未実装 8 です。
 
 | Project        | Streams           | Pixels                 | その他                 |
 | -------------- | ----------------- | ---------------------- | ---------------------- |
@@ -328,6 +328,12 @@ Effect Suite が扱うエフェクトはホスト中の 1 つと、ロード中�
 <img alt="スター数の推移のグラフ" src="https://api.star-history.com/chart?repos=potistudio/aexlo&type=date&legend=bottom-right" />
 </picture>
 </a>
+
+## 商標およびサードパーティー製プラグインについて
+
+aexlo は独立した非公式プロジェクトであり、Adobe Inc. や各プラグイン開発元との提携・公認・後援関係はありません。「Adobe」「After Effects」および本リポジトリ内で言及しているサードパーティー製プラグイン・製品名は、各所有者の商標または登録商標です。
+
+aexlo はサードパーティー製の商用プラグインを同梱せず、プラグインのライセンス検証やアクティベーションを回避することもありません。aexlo で読み込む・使用するプラグイン、SDK、ドライバのライセンス規約（EULA）の遵守は利用者の責任となります。
 
 ## ライセンス
 

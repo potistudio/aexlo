@@ -15,8 +15,8 @@
 //! exception unwinds through our `extern "C"` boundary and aborts the process.
 //! Providing a faithful (if empty) suite lets the license check run to
 //! completion: a genuinely licensed plugin validates and renders clean; an
-//! unlicensed one concludes "no license" and watermarks -- either way it *runs*
-//! instead of aborting.
+//! unactivated (trial) one concludes "no license" and renders its watermark --
+//! either way it *runs* instead of aborting (aexlo never bypasses license checks).
 
 use std::collections::HashMap;
 use std::ffi::CStr;
