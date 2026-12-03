@@ -18,7 +18,8 @@ changes required.
 ## Running
 
 ```sh
-# Default: curated set (FillColor, SDK_Noise, DeepGlow2) across all resolutions
+# Default: curated set (FillColor, SDK_Noise, DeepGlow2, BitonicPixelSorter;
+# skips any not present locally — only SDK_Noise is bundled in this repo) across all resolutions
 cargo bench -p aexlo-bench
 
 # A single target
@@ -33,7 +34,7 @@ Everything is driven by environment variables — no need to touch the bench cod
 
 | Variable                  | Meaning                                                                 | Example                              |
 | ------------------------- | ----------------------------------------------------------------------- | ------------------------------------ |
-| `AEXLO_BENCH_PLUGINS`     | Comma list of fixture names **or** absolute artifact paths. `all` = every bundled fixture. | `all` · `SDK_Noise,DeepGlow2` · `/abs/MyFx.plugin` |
+| `AEXLO_BENCH_PLUGINS`     | Comma list of fixture names **or** absolute artifact paths. `all` = every plugin found in `fixtures/plugins/<platform>/`. | `all` · `SDK_Noise,DeepGlow2` · `/abs/MyFx.plugin` |
 | `AEXLO_BENCH_RESOLUTIONS` | Comma list of resolution names to restrict the sweep.                   | `1080p,4k`                           |
 | `AEXLO_BENCH_PARAMS`      | Parameter sweep: `Name=v1,v2;Other=v3,v4`. Each combination is benchmarked. Names match declared param names (case-insensitive), values are numbers. | `Radius=100,500,1000` |
 | `AEXLO_BENCH_INPUT`       | **Absolute** path to an image fed as the input frame (resized to each resolution). Defaults to a synthetic gradient. | `/abs/footage.png` |
@@ -70,23 +71,22 @@ Resolutions: `512` (512×512), `720p`, `1080p`, `4k`. See
 
 ## Notes / limitations
 
-- **8-bit only.** The public input API (`set_input`/`Layer<Depth8>`) accepts only
-  8-bit pixels, so the platform sweeps *resolution* but not *bit depth*. When a
-  16/32-bit input path lands, `synthetic_input` in [`src/lib.rs`](src/lib.rs) is
-  the place to add a depth axis.
-- **GPU path is untested against the bundled fixtures** — none of them declare
-  `PF_OutFlag2_SUPPORTS_GPU_RENDER_F32`, so the `gpu` mode only activates for
-  external plugins that do. The comparison code is in place; it just has nothing
-  local to exercise.
+- **8-bit only in `aexlo-bench`.** Although `aexlo`'s public API
+  (`set_input_layer::<D: PixelDepth>`) and `aexlo bench` (with `aexlo.toml`
+  presets) support 8, 16, and 32 bpc, `aexlo-bench` currently supplies 8-bit
+  pixels only and sweeps *resolution* rather than *bit depth*.
+- **GPU path is not exercised by the bundled `SDK_Noise` fixture** — it does not
+  declare `PF_OutFlag2_SUPPORTS_GPU_RENDER_F32`, so the `gpu` mode activates
+  only for plugins that do.
 - **`AEXLO_BENCH_INPUT` should be absolute.** Bench binaries run with their cwd
-  set to the `benches/` crate dir, so relative paths resolve there (a load failure
+  set to the `bench/` crate dir, so relative paths resolve there (a load failure
   warns and falls back to synthetic input).
 - **A crashing plugin can abort the whole run.** Plugins are driven in-process, so
-  a plugin that triggers a non-unwinding panic (SIGABRT) takes the bench process
+  a plugin that triggers a non-unwinding crash takes the bench process
   with it — recoverable render/load *errors* are skipped with a warning, but hard
-  crashes are not. Narrow `AEXLO_BENCH_PLUGINS` to avoid a known-bad one; full
-  per-plugin process isolation (like the e2e `render_one` harness) is a possible
-  future addition.
+  crashes are not. Narrow `AEXLO_BENCH_PLUGINS` to avoid a known-bad one, or use
+  `aexlo bench` (which runs variants in `aexlo worker` subprocesses) for crash
+  isolation.
 
 ## Shared timing loop
 

@@ -28,8 +28,8 @@ records the exact output as a `fact` in a JSONL trace — `sin(0.5)` down to
 the last bit, every `sprintf` conversion, rowbytes layout policy, `blend`
 rounding, iterate invocation counts. Load the same binary into real AE and
 into aexlo, then diff the two traces: facts are deterministic by
-construction, so any difference is a real emulation divergence — never
-scenario noise. A headless aexlo run and a GUI AE session drive the plugin
+construction, so any difference reflects a host or environment divergence rather
+than interactive UI or timing noise. A headless aexlo run and a GUI AE session drive the plugin
 completely differently (command order, timing, UI chatter), so all of that
 is recorded only as context and excluded from the default comparison.
 
