@@ -1,7 +1,10 @@
-//! aexlo - After Effects Plugin(.aex) Loader and Emulator
+//! aexlo - After Effects Plugin (`.aex` / `.plugin`) Loader and Host Emulator
 //!
-//! This crate provides functionality to load and execute After Effects plugins (.aex)
-//! outside of After Effects, enabling testing, automation, and custom rendering pipelines.
+//! This independent, unofficial crate loads and executes After Effects plugins
+//! (`.aex` on Windows, `.plugin` bundles on macOS) outside of After Effects,
+//! enabling testing, automation, and custom rendering pipelines. It is not
+//! affiliated with or endorsed by Adobe Inc.; users are responsible for
+//! complying with the license terms of any third-party plugins they load.
 //!
 //! # Example
 //!
