@@ -163,6 +163,12 @@ plugin renders or returns.
 
 ### Fixed
 
+- `iterate_generic` and `AEGP_IterateGeneric` run the callback once per
+  thread when a plugin passes `PF_Iterations_ONCE_PER_PROCESSOR` (-1), as many
+  times as `AEGP_GetNumThreads` reports. Before, the negative count ran it no
+  times and returned success, so a plugin that splits its work this way left
+  its output unrendered or, if it checks that its workers ran, failed the
+  render.
 - Every instance shares one `in_data->pica_basicP`, which lives as long as
   the process, as in After Effects. Before, each instance had its own,
   freed with it, so a plugin such as AutoFill2 that keeps the first one in a
