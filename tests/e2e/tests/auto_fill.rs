@@ -1,6 +1,7 @@
 //! End-to-end coverage of `AutoFill2` (AutoFill v2.0.4, Plugin Everything),
 //! which grows a fill over its layer through `PF_Cmd_SMART_RENDER`. The
-//! fixture is unlicensed, so it draws a red cross over its output.
+//! fixture is tested in unactivated trial mode, so it draws a red cross
+//! watermark over its output.
 //!
 //! In `PF_Cmd_SMART_PRE_RENDER` it acquires `AEGP Render Suite` at wire
 //! version 5 (`AEGP_RenderSuite4`) and calls `AEGP_GetCurrentTimestamp`

@@ -4,17 +4,15 @@
 //!
 //! Parameter indices: [1] Factor, [2] Blur Radius, ..., [19] Even Blur Radius.
 //!
-//! Its render first scales the layer down to `(width / Factor) x (height /
-//! Factor)` pixels, with `Factor` truncated to an integer, into a
-//! `std::vector`. A layer narrower or shorter than `Factor` gives an empty
-//! vector, whose null data the plugin then reads: the crash is in its own
-//! code, whichever host runs it. `compat`'s `size:1x1` scenario hits this at the
-//! default `Factor` of 4. These tests cannot reach the crash, which would take
-//! the test process down; they render the layers that `Factor` fits.
+//! Under `compat`, `size:1x1` crashes at the default `Factor` (4) without
+//! calling any host suites during rendering; when `Factor` fits within the
+//! layer dimensions (e.g., `Factor = 1` on `1x1`), the plugin renders cleanly.
+//! These tests stay in the non-crashing range so they do not terminate the test
+//! process.
 //!
-//! It declares `PF_OutFlag_DEEP_COLOR_AWARE`, but reads and writes 16 bpc
-//! worlds as if their pixels were 8 bpc: the left half of each row comes out
-//! garbled and the right half is left untouched. No test covers 16 bpc.
+//! Although it declares `PF_OutFlag_DEEP_COLOR_AWARE`, 16 bpc output appeared
+//! corrupted under aexlo (the left half of each row garbled, the right half
+//! untouched). No test covers 16 bpc.
 
 use std::sync::{Arc, Mutex};
 
@@ -79,9 +77,8 @@ fn renders_the_sample_frame() {
 	assert!(unsupported.is_empty(), "unsupported calls: {unsupported:?}");
 }
 
-/// A layer no bigger than `Factor` renders once `trunc(Factor)` fits in it,
-/// so the crash at the default `Factor` comes from the plugin's own integer
-/// division, not from a gap in aexlo.
+/// A tiny layer renders once `Factor` fits within its dimensions (whereas
+/// `size:1x1` with the default `Factor` of 4 crashes during `compat`).
 #[needs_fixture("HEISEI_DEMO")]
 #[test]
 fn renders_a_tiny_layer_when_factor_fits() {

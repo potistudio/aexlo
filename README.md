@@ -4,13 +4,13 @@ English | [日本語](https://github.com/potistudio/aexlo/blob/master/README.ja.
 
 New to the repository? Start with the [getting started guide](https://github.com/potistudio/aexlo/blob/master/docs/getting-started.md), then explore the [examples](https://github.com/potistudio/aexlo/blob/master/examples/README.md), GUI, and [verification playground](https://github.com/potistudio/aexlo/blob/master/playground/README.md).
 
-> Load, run, and render After Effects plugins (.aex) outside of After Effects.
+> Load, run, and render After Effects plugins (`.aex` / `.plugin`) outside of After Effects.
 
 ## What
 
-**aexlo** is a Rust crate that emulates the After Effects plugin runtime.
-It loads and renders `.aex` plugins by re-implementing the AE Plugin SDK —
-the same interface After Effects itself exposes to plugins.
+**aexlo** is an independent Rust crate that emulates the After Effects plugin runtime.
+It loads and renders `.aex` (Windows) and `.plugin` (macOS) plugins by implementing
+a subset of the host-side After Effects Plugin SDK interfaces.
 
 By default, host-dependent features (such as UI and application callbacks)
 are answered by a headless host, giving you full control over what to override
@@ -19,11 +19,10 @@ and install it with `Host::install` before loading plugins.
 
 ## Why
 
-**Adobe After Effects** is the most widely used video editor in the world,  
-and there is a rich ecosystem of powerful plugins built for it.  
-However, all of these plugins are designed to run exclusively within After Effects.
+**Adobe After Effects** is a widely used compositing, motion graphics, and visual effects application with a rich ecosystem of plugins.
+However, most of these plugins rely on the After Effects plugin host interface and cannot be run directly outside After Effects or other compatible host applications.
 
-**aexlo** emulates the After Effects plugin runtime, allowing AE plugins to run outside of After Effects entirely — much like Wine runs Windows applications on Linux.
+**aexlo** emulates the After Effects plugin runtime, allowing compatible AE plugins to run outside of After Effects — much like Wine runs Windows applications on Linux.
 
 ## Who This Is For
 
@@ -36,7 +35,7 @@ However, all of these plugins are designed to run exclusively within After Effec
 - Load and render After Effects plugins outside of After Effects, through
   their GPU, smart and legacy paths, in 8, 16 and 32 bits per channel.
 - Put an effect on a text or shape layer, so effects that work from glyph
-  and path data (Discotext, Extrude) can read it, and give it masks.
+  and path data (such as Discotext or Extrude) can read it, and give it masks.
 - Describe the project around an effect: comp, layers, transforms and
   layer time.
 - Keyframe parameters, with one value at any instant whichever API the
@@ -269,14 +268,14 @@ aexlo compat fixtures/plugins/macos --baseline compat.json   # exit 1 if any got
 ```
 
 See [docs/compat.md](https://github.com/potistudio/aexlo/blob/master/docs/compat.md).
-The plugins that pass every scenario are listed in
+The plugins that reach 100% `compat` execution coverage (without pixel verification against After Effects) are listed in
 [docs/compatible-plugins.md](https://github.com/potistudio/aexlo/blob/master/docs/compatible-plugins.md).
 
 ## Implementation Progress
 
 ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣀ 89% (33/37)
 
-> ○ fully implemented / △ only partially implemented / × not implemented
+> ○ suite functions implemented (host-level limits below may still apply) / △ partially implemented / × not implemented
 
 | CB Suites          | Effect Suites                    | Adv Effect Suites | Others            |
 | ------------------ | -------------------------------- | ----------------- | ----------------- |
@@ -308,12 +307,11 @@ whenever the host takes a value in (after setup, and after the commands in
 which a plugin changes its values). An `AUTOMATIC_WIDE_TIME_INPUT` effect's
 range widens by the times its checkouts have reached. A layer has one picture,
 so a picture an embedder sets for another frame reads as a change.
-○ World Transform: composites as After Effects 2026 does, checked against
-a probe trace of every mode at 8, 16 and 32 bpc: exact at 32 bpc and within a
-few levels at 8 and 16, but for Dissolve's random pattern (the rule is After
-Effects', the numbers aexlo's) and Hue, Saturation and Luminosity where both
-layers are partly transparent. `composite_rect` ignores its transfer mode and
-treats every world as 8 bpc, as After Effects does.
+○ World Transform: checked against a probe trace of every mode in After Effects 2026
+at 8, 16 and 32 bpc — exact at 32 bpc and within a few levels at 8 and 16, except for
+Dissolve's random pattern (the rule matches After Effects', the numbers are aexlo's) and
+Hue, Saturation and Luminosity where both layers are partly transparent. `composite_rect`
+ignores its transfer mode and treats every world as 8 bpc, as After Effects does.
 × PF Utility: not to be confused with AEGP Utility. The suite can be acquired,
 but each of its functions is a stub that returns an error.
 △ Channel: layers are plain 2D images and report no auxiliary channels.
@@ -324,7 +322,7 @@ Legacy Gaussian-kernel generation uses approximate coefficients that have not be
 
 ⣿⣿⣶⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ 14% (5/36)
 
-5 fully and 22 partially implemented, 9 not implemented.
+5 implemented, 23 partially implemented, 8 not implemented.
 
 | Project        | Streams           | Pixels                 | Other                  |
 | -------------- | ----------------- | ---------------------- | ---------------------- |
@@ -376,6 +374,17 @@ Text uses a system sans-serif. `DrawString` draws nothing when none is installed
 <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=potistudio/aexlo&type=date&legend=bottom-right" />
 </picture>
 </a>
+
+## Trademarks and Third-Party Plugins
+
+aexlo is an independent, unofficial project and is not affiliated with, endorsed by,
+or sponsored by Adobe Inc. or any plugin vendor. "Adobe", "After Effects", and
+third-party plugin or product names mentioned in this repository are trademarks or
+registered trademarks of their respective owners.
+
+aexlo does not distribute third-party commercial plugins and does not bypass plugin
+licensing or activation checks. Users are responsible for complying with the license
+agreements (EULAs) of any plugins, SDKs, or drivers they load or use with aexlo.
 
 ## License
 

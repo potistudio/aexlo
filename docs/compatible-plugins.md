@@ -2,7 +2,16 @@
 
 English | [日本語](compatible-plugins.ja.md)
 
-These are the plugins that [`aexlo compat`](compat.md) drives with no gaps:
+> [!NOTE]
+> "Compatible" on this page means **100% scenario execution coverage in
+> [`aexlo compat`](compat.md)** — the plugin loaded and completed every
+> applicable automated scenario with no error, crash, timeout, or unsupported
+> host call. It does **not** verify pixel parity against After Effects,
+> interactive UI, or full feature support, and does not imply endorsement by or
+> affiliation with any plugin vendor. Third-party plugins are not distributed
+> with aexlo; users are responsible for complying with each plugin's license.
+
+These are the plugins that [`aexlo compat`](compat.md) drives with no host gaps:
 every scenario that applies to them goes `ok`, or is `n/a` because the plugin
 does not declare it, so their [coverage](compat.md#coverage) is 100%. aexlo
 loaded each one, ran it on every render path and depth it declares, changed
@@ -76,38 +85,34 @@ Measured on Windows 10 x64 with aexlo v0.3.0, on 2026-11-24, over
 | AutoFill2   | 100%  | 474 | 469 | 5 | 0 | 8, 32 | yes | no |
 | HEISEI_DEMO | 98.1% |  60 |  52 | 7 | 1 | 8, 16 | no  | no |
 
-AutoFill2 is compatible on Windows. In `PF_Cmd_SMART_PRE_RENDER` it acquires
+AutoFill2 reaches 100% `compat` coverage on Windows. In `PF_Cmd_SMART_PRE_RENDER` it acquires
 "AEGP Render Suite" at wire version 5 (`AEGP_RenderSuite4`) and calls
 `AEGP_GetCurrentTimestamp` through it. aexlo returns a project timestamp to
 it, which increases whenever something that affects rendering changes. The
-fixture is unlicensed, so its output carries a red cross.
+fixture was tested in unactivated trial mode (aexlo does not bypass plugin
+license checks), so the plugin renders its trial watermark (a red cross).
 
 HEISEI_DEMO is Windows-only, so it is not in the macOS fixtures above. Its
-coverage is 98.1%, so it is not on the list either: one scenario crashes in
-the plugin's own code.
+coverage is 98.1%, so it is not on the list either: one scenario crashes during
+rendering.
 
 HEISEI_DEMO asks for no suites. Every scenario that applies goes `ok` except
-`size:1x1`, which ends in a `crash`. That crash is a bug in the plugin, not a
-gap in aexlo: the plugin's own code reads through a null pointer, whichever
-host runs it. The plugin shrinks the layer into a buffer of
-`(width / Factor) x (height / Factor)` pixels, with `Factor` (4 by default)
-truncated to an integer. When the layer is narrower or shorter than `Factor`,
-that buffer is empty, and the plugin reads its null data. With `Factor` set
-to 1, a 1x1 layer renders. `tests/e2e/tests/heisei_demo.rs` checks that a
-layer renders when `Factor` fits in it; the crash itself was measured with
-`compat`.
+`size:1x1`, which ends in a `crash` at the default `Factor` (4) without calling
+any host suites during rendering. With `Factor` set to 1, a 1x1 layer renders
+(`tests/e2e/tests/heisei_demo.rs` checks layers where `Factor` fits; the
+`size:1x1` crash at default `Factor` was observed with `compat`).
 
-Only its 8 bpc output is right. The plugin declares 16 bpc
-(`PF_OutFlag_DEEP_COLOR_AWARE`), but reads and writes a 16 bpc world as if
-its pixels were 8 bpc: the left half of each row comes out garbled and the
-right half is left untouched. `compat` counts that scenario `ok`, because it
-only checks that the plugin runs.
+In our tests under aexlo, only its 8 bpc output looked right. Although the
+plugin declares 16 bpc (`PF_OutFlag_DEEP_COLOR_AWARE`), the 16 bpc output
+appeared corrupted on the left half of each row with the right half untouched.
+`compat` still counts that scenario `ok`, because `compat` only checks that the
+plugin runs, not whether its output pixels are visually right.
 
 ## Regenerating the list
 
 The fixtures live on each machine and are not committed, so this list is a
 snapshot of one run. To take your own, run the same command with `--json`;
-a plugin is compatible when its `coverage` is `1`:
+a plugin qualifies for this list when its `coverage` is `1`:
 
 ```bash
 cargo build -p aexlo-cli

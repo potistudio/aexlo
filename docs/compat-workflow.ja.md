@@ -51,13 +51,13 @@ aexlo compat fixtures/plugins/<macos/windows>/<plugin.ext> --json \
 その不足に当たるプラグインとシナリオに `compat` を絞ります。
 
 ```bash
-aexlo compat fixtures/plugins/macos/Example.aex --only "param:#1" --all
+aexlo compat fixtures/plugins/macos/MyEffect.plugin --only "param:#1" --all
 ```
 
 次に [`aexlo inspect`](inspect.ja.md) でプラグインを動かし、どの呼び出しをどの引数で行い、結果をどう使うかを見ます。
 
 ```bash
-aexlo inspect fixtures/plugins/macos/Example.aex --json --script -
+aexlo inspect fixtures/plugins/macos/MyEffect.plugin --json --script -
 # render / set / changed / updateui で呼び出しを起こし、focus #<seq> で掘り下げる。
 ```
 
@@ -65,6 +65,13 @@ aexlo inspect fixtures/plugins/macos/Example.aex --json --script -
 `compat` の `last_command` が、落ちた `PF_Cmd_*` を示します。
 `--strict --serial` を付け、そのコマンドの手前までのトレースを `report` と `focus` で読んでから、そのコマンドを送ります。
 TUI なら、落ちた `PF_Cmd_*` とスイート呼び出しを表示します。
+
+参照する資料：
+
+- ローカルに配置した After Effects SDK のヘッダーと SDK Guide PDF（例：`refs/` 配下）。各ホスト呼び出しの仕様が定義されています。
+- `after-effects-sys`：Rust 側の型定義と構造体レイアウト。
+- ソースコードが公開されている、または閲覧権限があるプラグインのソースコード（利用可能な場合）。
+- ソース非公開のプラグインについては、`aexlo info` や `aexlo inspect` で宣言されたメタデータとホスト呼び出しを観測し、After Effects での挙動は `playground/probe` で確認します。After Effects に受け入れさせる PiPL を生成するためです。ただし、そのパッケージ化の手順は現在 Windows のみです。`tests/misbehave` は After Effects に読み込ませる配布物ではなく、aexlo 側の耐性を確かめるためのものです。
 
 ## 3. 実装する
 

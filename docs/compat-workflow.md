@@ -81,13 +81,17 @@ crashed.
 
 What to read:
 
-- `refs/After Effects SDK - 25.2/`: the SDK headers and the SDK Guide PDF.
-  They define what the call must do.
-- `refs/after-effects/after-effects-sys`: the Rust types and struct layouts.
-- The plugin's source, when it is in `refs/` (`aod-AE-plugin`,
-  `F-s-PluginsProjects_forMac`, `BitonicPixelSorterForAE`). It shows how the
-  plugin uses the result, and therefore how much of the call it needs.
-- Without source, disassemble the plugin binary (`lipo`, `llvm-objdump`).
+- Your local After Effects SDK headers and SDK Guide PDF (for example under
+  `refs/`). They define what each host call must do.
+- `after-effects-sys`: the Rust types and struct layouts.
+- Open-source plugins' source code (or source code you have permission to
+  inspect), when available, to see how a plugin uses a suite call.
+- For closed-source plugins, inspect their declared metadata and host calls
+  through `aexlo info` and `aexlo inspect`, and verify host behavior against
+  After Effects with `playground/probe`, which builds a PiPL so After Effects
+  accepts the binary; the packaging step it needs is Windows-only for now.
+  `tests/misbehave` is not packaged for After Effects: it exercises aexlo's own
+  resilience against a plugin that misbehaves.
 
 ## 3. Implement
 

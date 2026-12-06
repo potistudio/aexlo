@@ -4,7 +4,7 @@ version = { workspace = true }
 edition = { workspace = true }
 rust-version = { workspace = true }
 
-description = "Run After Effects plugins without Adobe dependencies."
+description = "Load and run After Effects plugins outside of After Effects."
 authors = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }

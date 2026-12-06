@@ -125,6 +125,7 @@ TUI のプロンプトと同じコマンドです。
 | `key <param> <frame> <value>` | | 現在のフレームレートでのフレームに線形キーフレームを追加する。空白を含む名前は引用符で囲む。`set` はキーフレームを定数値に置き換える |
 | `mask <rect\|ellipse\|triangle\|ring\|none>` | | レイヤーのマスクをその図形に差し替える |
 | `changed <param>` | | `PF_Cmd_USER_CHANGED_PARAM`（プラグインが求めれば `UPDATE_PARAMS_UI` も）。`<param>` は行の残り全部で、引用符は省略できる |
+| `press <button>` | | ボタンを押す：ボタンパラメーターに対する `changed` で、インデックス、`#index`、名前、またはボタン上のテキスト（大文字小文字を区別しない）で指定する。メッセージにはプラグインが変更した値が並ぶ（例：`pressed #88 "Reset Tint"; #84 = 255, 0, 0, 255, #87 = 100`）。プラグインが非表示または無効にしたボタンは拒否される（`changed` はそのまま送る）。TUI では Params タブでボタンに対して Enter を押すと実行される |
 | `updateui` | `update-ui` | `PF_Cmd_UPDATE_PARAMS_UI` |
 | `dialog` | | `PF_Cmd_DO_DIALOG`（Options ボタン）。[ダイアログ](#ダイアログ)を参照 |
 | `time <frame> [fps]` | | フレームを移動する（fps の既定は 30） |
@@ -381,7 +382,7 @@ report                              （最後）
 
 - `kind` は型で、[パラメーターの設定](#パラメーターの設定)と同じ名前です。
 - `value` は `set` が読み取る書き方で表示します。ただし角度には `°` が付き、パスは `mask <id>` になります。値のないパラメーターでは空です。
-- `detail` には、スライダーの範囲（`0..100`）、ポップアップの選択肢（`1=OK 2=Crash ...`）、UI フラグ、`custom UI` が、2つの空白で区切って入ります。
+- `detail` には、スライダーの範囲（`0..100`）、ポップアップの選択肢（`1=OK 2=Crash ...`）、ボタン上のテキスト（`button "Reset"`）、UI フラグ、`custom UI` が、2つの空白で区切って入ります。
 
 `plugin.pixel_formats` は、プラグインが宣言したピクセル形式の一覧です。
 `ARGB32`、`ARGB64`、`ARGB128`、`BGRA32`、`VUYA32`、`GPU_BGRA128` などがあります。
