@@ -88,8 +88,9 @@ What to read:
   inspect), when available, to see how a plugin uses a suite call.
 - For closed-source plugins, inspect their declared metadata and host calls
   through `aexlo info` and `aexlo inspect`, and verify host behavior against
-  After Effects with `playground/probe` or a minimal test plugin in
-  `tests/misbehave`.
+  After Effects with `playground/probe`, which builds a PiPL and loads into
+  After Effects. `tests/misbehave` is not packaged for After Effects: it
+  exercises aexlo's own resilience against a plugin that misbehaves.
 
 ## 3. Implement
 

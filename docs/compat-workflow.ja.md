@@ -71,7 +71,7 @@ TUI なら、落ちた `PF_Cmd_*` とスイート呼び出しを表示します�
 - ローカルに配置した After Effects SDK のヘッダーと SDK Guide PDF（例：`refs/` 配下）。各ホスト呼び出しの仕様が定義されています。
 - `after-effects-sys`：Rust 側の型定義と構造体レイアウト。
 - ソースコードが公開されている、または閲覧権限があるプラグインのソースコード（利用可能な場合）。
-- ソース非公開のプラグインについては、`aexlo info` や `aexlo inspect` で宣言されたメタデータとホスト呼び出しを観測し、必要に応じて `playground/probe` や `tests/misbehave` の最小テストプラグインで After Effects との挙動を確認します。
+- ソース非公開のプラグインについては、`aexlo info` や `aexlo inspect` で宣言されたメタデータとホスト呼び出しを観測し、After Effects での挙動は `playground/probe` で確認します。`playground/probe` は PiPL を生成して After Effects に読み込ませるためです。`tests/misbehave` は After Effects に読み込ませる配布物ではなく、aexlo 側の耐性を確かめるためのものです。
 
 ## 3. 実装する
 

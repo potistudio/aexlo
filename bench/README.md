@@ -81,12 +81,14 @@ Resolutions: `512` (512×512), `720p`, `1080p`, `4k`. See
 - **`AEXLO_BENCH_INPUT` should be absolute.** Bench binaries run with their cwd
   set to the `bench/` crate dir, so relative paths resolve there (a load failure
   warns and falls back to synthetic input).
-- **A crashing plugin can abort the whole run.** Plugins are driven in-process, so
-  a plugin that triggers a non-unwinding crash takes the bench process
-  with it — recoverable render/load *errors* are skipped with a warning, but hard
-  crashes are not. Narrow `AEXLO_BENCH_PLUGINS` to avoid a known-bad one, or use
-  `aexlo bench` (which runs variants in `aexlo worker` subprocesses) for crash
-  isolation.
+- **A crashing plugin can abort the whole run.** `cargo bench` and
+  `aexlo bench <plugin>` drive plugins in-process, so a plugin that triggers a
+  non-unwinding crash takes that process with it — recoverable render/load
+  *errors* are skipped with a warning, but hard crashes are not. Narrow
+  `AEXLO_BENCH_PLUGINS` to avoid a known-bad one, or time the plugin through an
+  `aexlo.toml` preset (`aexlo bench <filter>`): preset variants run in `aexlo
+  worker` subprocesses by default (`--isolate preset`). `--isolate none` opts
+  back into the in-process path.
 
 ## Shared timing loop
 
