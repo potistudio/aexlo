@@ -168,6 +168,19 @@ plugin renders or returns.
   `PF_Iterations_ONCE_PER_PROCESSOR` (-1). Before, the negative count skipped
   the callback and returned success, so a plugin using it left its output
   unrendered or failed the render if it checked that its workers ran.
+- `aexlo bench` and `aexlo-bench` now resize the output world and smart-render
+  output request to the requested benchmark resolution (and load the plugin at
+  that size) instead of resizing only the input layer while leaving the output
+  at 1920x1080. Previously, resolutions other than 1080p handed mismatched
+  input/output worlds to CPU renders and timed a 1920x1080 output on GPU
+  renders while computing throughput against the requested pixel count.
+- Benchmark loops (`aexlo_harness::bench::measure` and `aexlo-bench`) disable
+  per-frame GPU-to-CPU readback and float-to-8-bit unpacking during timed
+  iterations via `PluginInstance::set_gpu_readback(false)` while still waiting
+  for the GPU to finish each frame, then call `PluginInstance::sync_gpu_output`
+  once afterwards when the caller needs the output pixels. Before, ~11 ms at
+  1080p (~44 ms at 4K) of host readback and single-threaded pixel conversion
+  was included in every timed GPU sample.
 - Every instance shares one `in_data->pica_basicP`, which lives as long as
   the process, as in After Effects. Before, each instance had its own,
   freed with it, so a plugin such as AutoFill2 that keeps the first one in a

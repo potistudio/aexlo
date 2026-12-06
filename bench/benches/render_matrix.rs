@@ -11,8 +11,8 @@
 //! up front. See the crate docs for all `AEXLO_BENCH_*` knobs.
 
 use aexlo_bench::{
-	apply_param_config, bench_modes, bench_plugins, bench_resolutions, capabilities, param_config_label, param_configs,
-	print_params, set_bench_input,
+	apply_param_config, bench_modes, bench_plugins, bench_resolutions, capabilities, input_layer, param_config_label,
+	param_configs, print_params,
 };
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;
@@ -51,8 +51,16 @@ fn render_matrix(criterion: &mut Criterion) {
 			for resolution in &resolutions {
 				for config in &configs {
 					// One-time setup, kept out of the timed section: fresh
-					// instance, parameter overrides, input frame, warmup render.
-					let mut instance = match aexlo::Host::get().load(path) {
+					// instance at the target resolution, parameter overrides,
+					// warmup render.
+					let layer = match input_layer(None, resolution.width, resolution.height) {
+						Ok(layer) => layer,
+						Err(err) => {
+							eprintln!("aexlo-bench: {label}: set_input failed, skipping: {err}");
+							continue;
+						}
+					};
+					let mut instance = match aexlo::Host::get().loader(path).input(layer).load() {
 						Ok(instance) => instance,
 						Err(err) => {
 							eprintln!("aexlo-bench: {label}: load failed, skipping: {err:?}");
@@ -64,11 +72,7 @@ fn render_matrix(criterion: &mut Criterion) {
 					if !apply_param_config(&mut instance, config) {
 						continue;
 					}
-
-					if let Err(err) = set_bench_input(&mut instance, resolution.width, resolution.height) {
-						eprintln!("aexlo-bench: {label}: set_input failed, skipping: {err}");
-						continue;
-					}
+					instance.set_gpu_readback(false);
 					if let Err(err) = mode.render(&mut instance) {
 						eprintln!(
 							"aexlo-bench: {label} [{}] @ {}: render failed, skipping: {err:?}",

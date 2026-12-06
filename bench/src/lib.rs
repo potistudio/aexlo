@@ -297,26 +297,33 @@ pub fn input_frame(path: Option<&Path>, width: u32, height: u32) -> Vec<u8> {
 	synthetic_input(width, height)
 }
 
+/// Build a `width x height` 8-bit input layer from `path` (see [`input_frame`]).
+pub fn input_layer(path: Option<&Path>, width: u32, height: u32) -> std::result::Result<Layer<Depth8>, String> {
+	let pixels = match path {
+		Some(_) => input_frame(path, width, height),
+		// Preserve the env-driven default for callers that pass no explicit path.
+		None => bench_input(width, height),
+	};
+	Layer::<Depth8>::from_rgba8(pixels, width, height).map_err(|err| format!("{err}"))
+}
+
 /// Build the configured input frame (see [`bench_input`]) and install it on
-/// `instance` as an 8-bit input layer.
+/// `instance` as an 8-bit input layer, resizing the output world to match.
 pub fn set_bench_input(instance: &mut PluginInstance, width: u32, height: u32) -> std::result::Result<(), String> {
 	set_input_frame(instance, None, width, height)
 }
 
-/// Install a `width x height` input layer built from `path` (see [`input_frame`]).
+/// Install a `width x height` input layer built from `path` (see [`input_frame`])
+/// and resize the instance's output world to the same dimensions.
 pub fn set_input_frame(
 	instance: &mut PluginInstance,
 	path: Option<&Path>,
 	width: u32,
 	height: u32,
 ) -> std::result::Result<(), String> {
-	let pixels = match path {
-		Some(_) => input_frame(path, width, height),
-		// Preserve the env-driven default for callers that pass no explicit path.
-		None => bench_input(width, height),
-	};
-	let layer = Layer::<Depth8>::from_rgba8(pixels, width, height).map_err(|err| format!("{err}"))?;
+	let layer = input_layer(path, width, height)?;
 	instance.set_input_layer(layer);
+	instance.set_render_size(width, height);
 	Ok(())
 }
 
@@ -563,8 +570,12 @@ pub fn measure(
 		return Err("samples must be at least 1".to_string());
 	}
 
+	let (width, height) = (options.resolution.width, options.resolution.height);
+	let layer = input_layer(options.input, width, height).map_err(|e| format!("set_input failed: {e}"))?;
 	let mut instance = aexlo::Host::get()
-		.load(path)
+		.loader(path)
+		.input(layer)
+		.load()
 		.map_err(|e| format!("load failed: {e:?}"))?;
 	let _ = instance.about();
 	let caps = capabilities(&instance);
@@ -572,9 +583,9 @@ pub fn measure(
 	if !apply_param_config(&mut instance, options.config) {
 		return Err("parameter setup failed".to_string());
 	}
-
-	let (width, height) = (options.resolution.width, options.resolution.height);
-	set_input_frame(&mut instance, options.input, width, height).map_err(|e| format!("set_input failed: {e}"))?;
+	// `measure` never inspects the rendered pixels, so skip the trailing
+	// GPU-to-CPU readback too.
+	instance.set_gpu_readback(false);
 
 	// The toolkit's timing loop (`aexlo_harness::bench`), shared with
 	// `aexlo bench`: warmup first (which also validates the mode), then the
@@ -617,5 +628,34 @@ impl std::fmt::Display for Caps {
 			"smart_render={} gpu={} params={}",
 			self.smart_render, self.gpu, self.param_count
 		)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn set_input_frame_resizes_both_input_and_output() {
+		unsafe extern "C" fn noop(
+			_cmd: aexlo::sys::PF_Cmd,
+			_input: *mut aexlo::sys::PF_InData,
+			_output: *mut aexlo::sys::PF_OutData,
+			_params: aexlo::sys::PF_ParamList,
+			_world: *mut aexlo::sys::PF_LayerDef,
+			_extra: *mut std::ffi::c_void,
+		) -> aexlo::sys::PF_Err {
+			aexlo::sys::PF_Err_NONE
+		}
+		let mut fx = unsafe { aexlo::Host::get().entry_loader(noop) }.load().unwrap();
+		assert_eq!(fx.output_size(), (1920, 1080));
+
+		set_input_frame(&mut fx, None, 512, 512).unwrap();
+		assert_eq!(fx.input_size(), (512, 512));
+		assert_eq!(fx.output_size(), (512, 512));
+
+		set_input_frame(&mut fx, None, 3840, 2160).unwrap();
+		assert_eq!(fx.input_size(), (3840, 2160));
+		assert_eq!(fx.output_size(), (3840, 2160));
 	}
 }

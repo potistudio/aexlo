@@ -50,6 +50,7 @@ impl PluginInstance {
 		if depth_changed {
 			let (w, h) = self.output_size();
 			self.output_layer = HostLayer::new(AnyLayer::filled(D::KIND, w, h, OPAQUE_BLACK));
+			self.gpu_output_pending = false;
 			self.sync_output_world();
 			self.smart_render_data.set_cpu_bitdepth(D::KIND.bits() as i16);
 		}

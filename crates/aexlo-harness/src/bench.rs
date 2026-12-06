@@ -116,15 +116,18 @@ impl Observer for PhaseClock {
 
 /// Time `render` on a configured `fx` (§10.1): `spec.warmup` untimed
 /// renders, then `spec.samples` timed ones, with the phase breakdown from
-/// command events (`ObserveLevel::Commands`, the cheap level). Strict mode is
-/// switched off for the duration.
+/// command events (`ObserveLevel::Commands`, the cheap level). Strict mode and
+/// per-frame GPU readback are switched off for the duration; when readback was
+/// enabled, the last rendered GPU frame is read back once after timing.
 pub fn measure(
 	fx: &mut PluginInstance,
 	spec: BenchSpec,
 	mut render: impl FnMut(&mut PluginInstance) -> aexlo::Result<()>,
 ) -> aexlo::Result<Samples> {
 	let strict = fx.strict();
+	let readback = fx.gpu_readback();
 	fx.set_strict(aexlo::Strict::default());
+	fx.set_gpu_readback(false);
 	let result = (|| {
 		for _ in 0..spec.warmup {
 			render(fx)?;
@@ -157,6 +160,10 @@ pub fn measure(
 	})();
 	fx.set_observer(None, ObserveLevel::Commands);
 	fx.set_strict(strict);
+	fx.set_gpu_readback(readback);
+	if readback && result.is_ok() {
+		fx.sync_gpu_output();
+	}
 	result
 }
 
@@ -413,5 +420,39 @@ mod tests {
 		std::fs::remove_dir_all(&dir).unwrap();
 		assert!(validate_name("main-2").is_ok());
 		assert!(validate_name("../x").is_err());
+	}
+
+	#[test]
+	fn measure_disables_gpu_readback_during_loop_and_restores_it() {
+		unsafe extern "C" fn noop(
+			_cmd: aexlo::sys::PF_Cmd,
+			_input: *mut aexlo::sys::PF_InData,
+			_output: *mut aexlo::sys::PF_OutData,
+			_params: aexlo::sys::PF_ParamList,
+			_world: *mut aexlo::sys::PF_LayerDef,
+			_extra: *mut std::ffi::c_void,
+		) -> aexlo::sys::PF_Err {
+			aexlo::sys::PF_Err_NONE
+		}
+		let mut fx = unsafe { aexlo::Host::get().entry_loader(noop) }
+			.size(16, 16)
+			.load()
+			.unwrap();
+		assert!(fx.gpu_readback());
+
+		let mut seen_during_render = Vec::new();
+		let samples = measure(&mut fx, BenchSpec { samples: 3, warmup: 1 }, |fx| {
+			seen_during_render.push(fx.gpu_readback());
+			fx.render_frame()
+		})
+		.unwrap();
+		assert_eq!(samples.wall.len(), 3);
+		assert_eq!(seen_during_render, vec![false, false, false, false]);
+		assert!(fx.gpu_readback());
+
+		// When the caller already turned readback off, measure keeps it off.
+		fx.set_gpu_readback(false);
+		measure(&mut fx, BenchSpec { samples: 1, warmup: 0 }, |fx| fx.render_frame()).unwrap();
+		assert!(!fx.gpu_readback());
 	}
 }
