@@ -30,7 +30,7 @@ cargo xwin build --target x86_64-pc-windows-msvc -p aexlo-cli
 
 ```sh
 export WINEDEBUG=-all
-wine target/x86_64-pc-windows-msvc/debug/aexlo.exe info fixtures/plugins/windows/MyEffect.aex
+wine target/x86_64-pc-windows-msvc/debug/aexlo.exe info fixtures/plugins/windows/SDK_Noise.aex
 wine target/x86_64-pc-windows-msvc/debug/aexlo.exe compat fixtures/plugins/windows
 ```
 
@@ -69,7 +69,7 @@ use aexlo::{Depth8, Layer, ParamValue};
 use aexlo_bridge::{Bridge, BridgeConfig};
 
 let bridge = Bridge::spawn(BridgeConfig::wine("target/x86_64-pc-windows-msvc/release/aexlo-bridge.exe"))?;
-let mut fx = bridge.load("fixtures/plugins/windows/MyEffect.aex")?;
+let mut fx = bridge.load("fixtures/plugins/windows/SDK_Noise.aex")?;
 fx.set_input_layer(Layer::<Depth8>::black(1920, 1080))?;
 fx.set_render_size(1920, 1080)?;
 fx.set_param(1, ParamValue::Float(0.5))?;
