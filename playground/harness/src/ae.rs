@@ -141,16 +141,16 @@ pub fn ae(args: &[String]) -> anyhow::Result<()> {
 		"quit": running.is_none(),
 	});
 
-	let result = run_script(
-		&exe,
-		&run_dir,
-		&config,
-		&result_path,
-		&trace_path,
+	let result = run_script(ScriptRun {
+		exe: &exe,
+		run_dir: &run_dir,
+		config: &config,
+		result_path: &result_path,
+		trace_path: &trace_path,
 		variant,
-		running.as_ref(),
+		running: running.as_ref(),
 		timeout,
-	)?;
+	})?;
 
 	if let Some(process) = &running {
 		let source = running_trace(process.pid, variant)?;
@@ -327,18 +327,34 @@ fn install(packaged: &Path, installed: &Path, running: bool) -> anyhow::Result<(
 	Ok(())
 }
 
+/// The inputs of one `playground ae` run: the executable to start, the
+/// directory the script lives in, the configuration it reads, the two files it
+/// writes, the variant the probe matches, the instance it forwards to, and how
+/// long to wait.
+struct ScriptRun<'a> {
+	exe: &'a Path,
+	run_dir: &'a Path,
+	config: &'a Value,
+	result_path: &'a Path,
+	trace_path: &'a Path,
+	variant: Variant,
+	running: Option<&'a AeProcess>,
+	timeout: Duration,
+}
+
 /// Write the configured script, hand it to After Effects, and wait for the
 /// result file it writes last.
-fn run_script(
-	exe: &Path,
-	run_dir: &Path,
-	config: &Value,
-	result_path: &Path,
-	trace_path: &Path,
-	variant: Variant,
-	running: Option<&AeProcess>,
-	timeout: Duration,
-) -> anyhow::Result<Value> {
+fn run_script(run: ScriptRun<'_>) -> anyhow::Result<Value> {
+	let ScriptRun {
+		exe,
+		run_dir,
+		config,
+		result_path,
+		trace_path,
+		variant,
+		running,
+		timeout,
+	} = run;
 	let script_path = run_dir.join("trace.jsx");
 	std::fs::write(&script_path, format!("var AEXLO = {config};\n{TRACE_JSX}"))?;
 	let _ = std::fs::remove_file(result_path);

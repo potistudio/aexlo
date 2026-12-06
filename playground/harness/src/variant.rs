@@ -52,6 +52,7 @@ impl Variant {
 	/// The variant tag the probe writes into `trace_open` events and auto-named
 	/// trace files. `playground ae` passes it in `AEXLO_PROBE_VARIANT`, which
 	/// silences the probe not being measured.
+	#[cfg(windows)]
 	pub fn tag(self) -> &'static str {
 		match self {
 			Variant::Legacy => aexlo_probe::VARIANT,
@@ -76,6 +77,7 @@ impl Variant {
 	}
 
 	/// Default trace file under `target/probe/` for a `playground ae` run.
+	#[cfg(windows)]
 	pub fn ae_trace_file(self) -> &'static str {
 		match self {
 			Variant::Legacy => "trace-ae.jsonl",
@@ -87,6 +89,7 @@ impl Variant {
 	/// frame sequence each: the smart effect's checkout facts are per depth
 	/// (`smart.<bpc>.*`). The legacy render leaves the project depth alone,
 	/// so its list is empty.
+	#[cfg(windows)]
 	pub fn depths(self) -> &'static [u32] {
 		match self {
 			Variant::Legacy => &[],
