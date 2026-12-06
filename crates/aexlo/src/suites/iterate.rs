@@ -455,9 +455,22 @@ pub(crate) unsafe extern "C" fn iterate_lut_sys(
 	})
 }
 
+/// How many threads iterate callbacks requested from this thread may run on:
+/// the rayon pool, or 1 under serial iteration.
+fn iterate_thread_count() -> A_long {
+	if PARALLEL_ITERATE.get() {
+		rayon::current_num_threads() as A_long
+	} else {
+		1
+	}
+}
+
 /// Real `iterate_generic`: run `fn_func` for every `i` in `0..iterationsL`,
 /// in parallel, passing the rayon worker index as `thread_indexL` (plugins use
 /// it to index per-thread scratch buffers, so it must be dense and small).
+///
+/// `PF_Iterations_ONCE_PER_PROCESSOR` runs `fn_func` once per thread that
+/// iterate callbacks may run on, the count `AEGP_GetNumThreads` reports.
 pub(crate) unsafe extern "C" fn iterate_generic_sys(
 	iterationsL: A_long,
 	refconPV: *mut c_void,
@@ -471,6 +484,11 @@ pub(crate) unsafe extern "C" fn iterate_generic_sys(
 			return PF_Err_BAD_CALLBACK_PARAM;
 		};
 
+		let iterationsL = if iterationsL == PF_Iterations_ONCE_PER_PROCESSOR {
+			iterate_thread_count()
+		} else {
+			iterationsL
+		};
 		if iterationsL <= 0 {
 			return PF_Err_NONE;
 		}
@@ -508,11 +526,7 @@ unsafe extern "C" fn aegp_get_num_threads_sys(num_threadsPL: *mut A_long) -> A_E
 		let Some(out) = (unsafe { num_threadsPL.as_mut() }) else {
 			return PF_Err_BAD_CALLBACK_PARAM;
 		};
-		*out = if PARALLEL_ITERATE.get() {
-			rayon::current_num_threads() as A_long
-		} else {
-			1
-		};
+		*out = iterate_thread_count();
 		PF_Err_NONE
 	})
 }
@@ -640,6 +654,34 @@ mod tests {
 	fn iterate_generic_propagates_callback_errors() {
 		let err = unsafe { iterate_generic_sys(8, std::ptr::null_mut(), Some(fail_at_zero)) };
 		assert_eq!(err, PF_Err_BAD_CALLBACK_PARAM);
+	}
+
+	unsafe extern "C" fn count_call(refcon: *mut c_void, _thread: A_long, _i: A_long, _n: A_long) -> PF_Err {
+		let calls = unsafe { &*(refcon as *const AtomicI64) };
+		calls.fetch_add(1, Ordering::Relaxed);
+		PF_Err_NONE
+	}
+
+	#[test]
+	fn iterate_generic_runs_once_per_processor() {
+		for parallel in [true, false] {
+			let calls = AtomicI64::new(0);
+			let err = with_parallel_iterate(parallel, || unsafe {
+				iterate_generic_sys(
+					PF_Iterations_ONCE_PER_PROCESSOR,
+					&calls as *const _ as *mut c_void,
+					Some(count_call),
+				)
+			});
+			assert_eq!(err, PF_Err_NONE);
+			let expected = with_parallel_iterate(parallel, iterate_thread_count);
+			assert!(expected >= 1);
+			assert_eq!(
+				calls.load(Ordering::Relaxed),
+				i64::from(expected),
+				"parallel = {parallel}"
+			);
+		}
 	}
 
 	#[test]
