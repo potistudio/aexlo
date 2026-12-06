@@ -394,6 +394,8 @@ impl PluginInstance {
 				gpu_upload_staging: Vec::new(),
 				gpu_readback_staging: Vec::new(),
 				gpu_input_uploaded: false,
+				gpu_readback: true,
+				gpu_output_pending: false,
 				gpu_data: null_mut(),
 				gpu_device_ready: false,
 				options_button_name: None,

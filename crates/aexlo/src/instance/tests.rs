@@ -547,3 +547,26 @@ fn commands_in_which_a_plugin_may_change_values_move_the_timestamp() {
 	fx.about().unwrap();
 	assert_eq!(touches(), before);
 }
+
+#[test]
+fn gpu_readback_defaults_on_and_clears_pending_on_resize() {
+	let mut fx = bare_instance();
+	assert!(fx.gpu_readback());
+	assert!(!fx.gpu_output_pending);
+
+	fx.set_gpu_readback(false);
+	assert!(!fx.gpu_readback());
+	// No pending GPU frame: syncing is a safe no-op.
+	fx.sync_gpu_output();
+
+	fx.gpu_output_pending = true;
+	fx.set_render_size(640, 360);
+	assert!(!fx.gpu_output_pending);
+
+	fx.gpu_output_pending = true;
+	fx.set_input_layer(Layer::<crate::Depth16>::black(640, 360));
+	assert!(!fx.gpu_output_pending);
+
+	fx.set_gpu_readback(true);
+	assert!(fx.gpu_readback());
+}

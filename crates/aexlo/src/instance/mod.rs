@@ -274,6 +274,17 @@ pub struct PluginInstance {
 	/// parameter-only change doesn't touch the input pixels.
 	gpu_input_uploaded: bool,
 
+	/// Whether [`Self::render_gpu`] copies the device output buffer back into
+	/// `output_layer` after every frame. Benchmarks turn this off during timed
+	/// loops so PCIe readback and float-to-8-bit unpacking do not swamp kernel
+	/// time, then call [`Self::sync_gpu_output`] once if they need the frame.
+	gpu_readback: bool,
+
+	/// Whether the GPU output buffer holds a finished frame that has not yet
+	/// been copied into `output_layer` (because [`Self::gpu_readback`] was
+	/// false).
+	gpu_output_pending: bool,
+
 	/// Opaque, plugin-owned GPU state returned by `PF_Cmd_GPU_DEVICE_SETUP`
 	/// (compiled pipelines, etc.), handed back to the plugin during GPU render and
 	/// released by `PF_Cmd_GPU_DEVICE_SETDOWN`.

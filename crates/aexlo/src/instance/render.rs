@@ -269,6 +269,7 @@ impl PluginInstance {
 
 		self.gpu_data = null_mut();
 		self.gpu_device_ready = false;
+		self.gpu_output_pending = false;
 		if let Some(ctx) = &self.gpu_context {
 			ctx.unregister_all_worlds();
 		}
@@ -391,9 +392,56 @@ impl PluginInstance {
 		result
 	}
 
+	/// Whether GPU renders copy their output buffer back into the CPU output
+	/// layer after each frame (see [`Self::set_gpu_readback`]).
+	pub fn gpu_readback(&self) -> bool {
+		self.gpu_readback
+	}
+
+	/// Control whether GPU renders copy their output buffer back into the CPU
+	/// output layer after each frame (on by default).
+	///
+	/// Disabling readback skips the device-to-host copy and float unpacking
+	/// while still waiting for the GPU to finish the frame, so benchmark loops
+	/// time the plugin's GPU work rather than host readback. Call
+	/// [`Self::sync_gpu_output`] afterwards if you need the rendered pixels in
+	/// [`Self::output`].
+	pub fn set_gpu_readback(&mut self, enabled: bool) {
+		self.gpu_readback = enabled;
+	}
+
+	/// Copy the last GPU-rendered frame into the CPU output layer when
+	/// [`Self::set_gpu_readback`] skipped readback after rendering.
+	///
+	/// Does nothing if the CPU output layer is already up to date.
+	pub fn sync_gpu_output(&mut self) {
+		if !self.gpu_output_pending {
+			return;
+		}
+		let output_key = &self.world as *const _ as usize;
+		let out_len = self.output_layer.width() as usize * self.output_layer.height() as usize * GPU_BYTES_PER_PIXEL;
+		if let Some(ctx) = self.gpu_context.as_ref() {
+			ctx.make_current();
+		}
+		self.readback_gpu_output(output_key, out_len);
+		self.release_gpu_thread();
+		self.gpu_output_pending = false;
+	}
+
+	fn readback_gpu_output(&mut self, output_key: usize, out_len: usize) {
+		if let Some(ctx) = self.gpu_context.as_ref() {
+			self.gpu_readback_staging
+				.resize(out_len / std::mem::size_of::<f32>(), 0.0);
+			if ctx.read_buffer(output_key, bytemuck::cast_slice_mut(&mut self.gpu_readback_staging)) {
+				Self::unpack_bgra_f32_to_layer(&self.gpu_readback_staging, self.output_layer.layer_mut());
+			}
+		}
+	}
+
 	/// Phases B and C of [`Self::render_gpu`], with the smart-render inputs
 	/// configured for the GPU.
 	fn run_gpu_frame(&mut self, output_key: usize, out_len: usize) -> Result<()> {
+		self.gpu_output_pending = false;
 		// Phase B: pre-render declares regions, then the GPU render runs -- if the
 		// plugin says this frame can render on the GPU. Otherwise After Effects
 		// renders it on the CPU instead, which `render_frame` does on this error.
@@ -413,13 +461,11 @@ impl PluginInstance {
 		rendered?;
 
 		// Phase C: read the rendered BGRA float output back into the output layer,
-		// reusing the instance's staging buffer.
-		if let Some(ctx) = self.gpu_context.as_ref() {
-			self.gpu_readback_staging
-				.resize(out_len / std::mem::size_of::<f32>(), 0.0);
-			if ctx.read_buffer(output_key, bytemuck::cast_slice_mut(&mut self.gpu_readback_staging)) {
-				Self::unpack_bgra_f32_to_layer(&self.gpu_readback_staging, self.output_layer.layer_mut());
-			}
+		// reusing the instance's staging buffer, unless the caller deferred it.
+		if self.gpu_readback {
+			self.readback_gpu_output(output_key, out_len);
+		} else {
+			self.gpu_output_pending = true;
 		}
 
 		Ok(())
@@ -562,6 +608,7 @@ impl PluginInstance {
 		crate::timestamp::touch();
 		let kind = self.output_layer.kind();
 		self.output_layer = HostLayer::new(AnyLayer::filled(kind, width, height, OPAQUE_BLACK));
+		self.gpu_output_pending = false;
 
 		self.world = crate::core::helpers::LayerDefBuilder::new()
 			.with_size(width as i32, height as i32)
@@ -662,6 +709,7 @@ impl PluginInstance {
 	/// `GPU_BGRA128`; a later CPU render must not see that stride or have
 	/// `PF_GetPixelFormat` report the float GPU format.
 	fn reset_cpu_worlds(&mut self) {
+		self.gpu_output_pending = false;
 		if let Some(ctx) = &self.gpu_context {
 			ctx.unregister_all_worlds();
 		}
