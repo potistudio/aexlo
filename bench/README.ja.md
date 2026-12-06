@@ -66,7 +66,7 @@ AEXLO_BENCH_PLUGINS=all AEXLO_BENCH_OUT=/tmp/aexlo cargo bench -p aexlo-bench --
 - **`aexlo-bench` は 8 ビットのみ。** `aexlo` 本体の公開 API（`set_input_layer::<D: PixelDepth>`）や `aexlo.toml` プリセットを使う `aexlo bench` は 8・16・32 bpc に対応していますが、`aexlo-bench` 自体は現在 8 ビット入力のみを渡し、*ビット深度*ではなく*解像度*をスイープします。
 - **GPU 経路は同梱の `SDK_Noise` では実行されません。** `PF_OutFlag2_SUPPORTS_GPU_RENDER_F32` を宣言していないため、`gpu` モードはこのフラグを宣言するプラグインでのみ有効になります。
 - **`AEXLO_BENCH_INPUT` は絶対パスにしてください。** ベンチマークのバイナリは `bench/` クレートのディレクトリを作業ディレクトリとして実行されるため、相対パスはそこを基準に解決されます（読み込みに失敗すると警告し、生成した入力にフォールバックします）。
-- **プラグインのクラッシュで実行全体が中断することがあります。** `cargo bench` と `aexlo bench <plugin>` はプラグインをプロセス内で実行するため、回復できないクラッシュが発生するとそのプロセスも終了します。回復可能なレンダリング・読み込みの*エラー*は警告を出してスキップしますが、クラッシュは回復できません。問題のあるプラグインを避けるには `AEXLO_BENCH_PLUGINS` で対象を絞るか、`aexlo.toml` のプリセットを `aexlo bench <filter>` で計測してください（プリセットのバリアントは既定の `--isolate preset` で `aexlo worker` サブプロセスに分離されます）。`--isolate none` を指定すると CLI のプロセス内実行に戻ります。
+- **プラグインのクラッシュで実行全体が中断することがあります。** `cargo bench` と `aexlo bench <plugin>` はプラグインをプロセス内で実行するため、回復できないクラッシュが発生するとそのプロセスも終了します。回復可能なレンダリング・読み込みの*エラー*は警告を出してスキップしますが、クラッシュは回復できません。問題のあるプラグインを避けるには `AEXLO_BENCH_PLUGINS` で対象を絞るか、`aexlo.toml` のプリセットを計測してください。プリセットのバリアントは既定の `--isolate preset` で `aexlo worker` サブプロセスに分離され、`--isolate none` を指定すると CLI のプロセス内実行に戻ります。同じ名前の実体が存在すると、素の名前はプラグインとして扱われるため、プリセット経路はプリセット専用のフラグ（`--manifest <path>`、`--depth`、`--render`、`--isolate`、`--jobs`）で明示してください。
 
 ## 共通の計測ループ
 

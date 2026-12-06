@@ -86,9 +86,11 @@ Resolutions: `512` (512×512), `720p`, `1080p`, `4k`. See
   non-unwinding crash takes that process with it — recoverable render/load
   *errors* are skipped with a warning, but hard crashes are not. Narrow
   `AEXLO_BENCH_PLUGINS` to avoid a known-bad one, or time the plugin through an
-  `aexlo.toml` preset (`aexlo bench <filter>`): preset variants run in `aexlo
-  worker` subprocesses by default (`--isolate preset`). `--isolate none` opts
-  back into the in-process path.
+  `aexlo.toml` preset: preset variants run in `aexlo worker` subprocesses by
+  default (`--isolate preset`), and `--isolate none` opts back into the
+  in-process path. A bare name still picks the plugin when it also exists as an
+  artifact, so name the preset route explicitly with a flag only presets take:
+  `--manifest <path>`, `--depth`, `--render`, `--isolate` or `--jobs`.
 
 ## Shared timing loop
 
