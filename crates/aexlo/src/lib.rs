@@ -1,10 +1,9 @@
-//! aexlo - After Effects Plugin (`.aex` / `.plugin`) Loader and Host Emulator
+//! Load and render After Effects plugins (`.aex` / `.plugin`) outside of After Effects.
 //!
-//! This independent, unofficial crate loads and executes After Effects plugins
-//! (`.aex` on Windows, `.plugin` bundles on macOS) outside of After Effects,
-//! enabling testing, automation, and custom rendering pipelines. It is not
-//! affiliated with or endorsed by Adobe Inc.; users are responsible for
-//! complying with the license terms of any third-party plugins they load.
+//! `aexlo` is an unofficial host-side runtime for the After Effects Plugin SDK,
+//! driving effect plugins through their GPU/smart/basic render paths at
+//! 8/16/32 bpc. Host callbacks and services default to a headless
+//! implementation and can be overridden.
 //!
 //! # Example
 //!
@@ -25,7 +24,7 @@
 //! fx.set_param(1, ParamValue::Float(0.5))?;
 //! fx.set_time(Time::frame(0, 30));
 //!
-//! // Render the way After Effects picks the path: GPU, smart, then legacy.
+//! // Render the way After Effects picks the path: GPU, smart, then basic.
 //! fx.render_frame()?;
 //! let output: Layer<Depth8> = fx.read_output()?;
 //! # Ok(())
