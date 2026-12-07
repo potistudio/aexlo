@@ -7,7 +7,7 @@ aexlo is a Rust host that loads existing After Effects plugins and processes ima
 ## 1. Load a plugin
 
 - Install Rust 1.99.0 or later through rustup.
-- Use a plugin built for your platform. The primary targets are macOS ARM64 and Windows x64; Linux is not supported.
+- Use a plugin built for your platform. The primary targets are macOS ARM64 and Windows x64; Linux is not supported, but Windows plugins can be run [through Wine](wine.md) as an experiment.
 - The bundled examples do not require After Effects. Comparing host behavior against Adobe's host does require After Effects.
 
 ```sh

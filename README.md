@@ -62,7 +62,7 @@ However, most of these plugins rely on the After Effects plugin host interface a
 - Windows x64 or macOS arm64
 
 > [!NOTE]
-> After Effects plugins target Windows and macOS only, so Linux is not currently supported.
+> After Effects plugins target Windows and macOS only, so Linux is not currently supported. Windows plugins can be run on Linux [through Wine](https://github.com/potistudio/aexlo/blob/master/docs/wine.md) as an experiment.
 
 ### Use the library
 

@@ -154,6 +154,7 @@ dependencies = [
  "metal",
  "objc",
  "rayon",
+ "serde",
  "thiserror 2.0.18",
  "tiny-skia",
  "xxhash-rust",
@@ -170,6 +171,16 @@ dependencies = [
  "image",
  "sha2",
  "xxhash-rust",
+]
+
+[[package]]
+name = "aexlo-bridge"
+version = "0.3.0"
+dependencies = [
+ "aexlo",
+ "bincode",
+ "libc",
+ "serde",
 ]
 
 [[package]]
