@@ -192,19 +192,26 @@ pub(crate) unsafe fn write_sized<T>(out: *mut T, value: &T, what: &str) -> Resul
 /// the process later.
 ///
 /// Rust aborts the process when an allocation fails, and aexlo allocates
-/// frames with infallible allocations. This asks the allocator for all the
-/// frames' bytes at once and gives them back untouched. It is a check, not a
-/// promise: other threads, or the plugin, may take the memory before aexlo
-/// allocates the frames.
+/// frames with infallible allocations. This asks the allocator for each
+/// frame as its own block, as aexlo allocates them, holds every block until
+/// all are given, and then gives them back untouched.
+///
+/// It is a check, not a promise. Other threads, or the plugin, may take the
+/// memory before aexlo allocates the frames. Where the system overcommits
+/// memory, as Linux and macOS do by default, the allocator gives far more
+/// than exists, and the system ends the process later instead. On Windows
+/// the allocator refuses what does not fit in the commit limit.
 pub(crate) fn reserve_frames(frames: &[(u32, u32, PixelDepthKind)]) -> Result<(), Failure> {
-	let bytes = frames.iter().try_fold(0usize, |total, &(w, h, kind)| {
-		(w as usize)
+	let reserve = |&(w, h, kind): &(u32, u32, PixelDepthKind)| {
+		let bytes = (w as usize)
 			.checked_mul(h as usize)?
-			.checked_mul(4 * kind.bits() as usize / 8)?
-			.checked_add(total)
-	});
-	let reserved = bytes.and_then(|bytes| Vec::<u8>::new().try_reserve_exact(bytes).ok());
-	reserved.ok_or_else(|| {
+			.checked_mul(4 * kind.bits() as usize / 8)?;
+		let mut block = Vec::<u8>::new();
+		block.try_reserve_exact(bytes).ok()?;
+		Some(block)
+	};
+	let reserved: Option<Vec<Vec<u8>>> = frames.iter().map(reserve).collect();
+	reserved.map(drop).ok_or_else(|| {
 		let sizes: Vec<String> = frames
 			.iter()
 			.map(|(w, h, kind)| format!("{w}x{h} at {} bpc", kind.bits()))

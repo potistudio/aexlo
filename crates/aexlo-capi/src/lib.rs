@@ -95,7 +95,9 @@ unsafe fn instance_mut<'a>(fx: *mut AexloInstance) -> Result<&'a mut PluginInsta
 }
 
 /// # Safety
-/// `fx` must be NULL or an instance from `aexlo_load*` not yet freed.
+/// `fx` must be NULL or an instance from `aexlo_load*` not yet freed. Unlike
+/// [`instance_mut`], other shared references to its plugin instance may be
+/// alive.
 unsafe fn instance<'a>(fx: *const AexloInstance) -> Result<&'a PluginInstance, Failure> {
 	// SAFETY: the caller's contract.
 	unsafe { check_owner(fx) }?;
@@ -559,6 +561,12 @@ pub unsafe extern "C" fn aexlo_render(fx: *mut AexloInstance, path: AexloRenderP
 	guard(|| {
 		// SAFETY: the caller's contract.
 		let fx = unsafe { instance_mut(fx) }?;
+		if path == AEXLO_RENDER_GPU || (path == AEXLO_RENDER_AUTO && fx.supports_gpu()) {
+			// The GPU path stages the input and the output as 32-bit floats.
+			let (iw, ih) = fx.input_size();
+			let (ow, oh) = fx.output_size();
+			reserve_frames(&[(iw, ih, PixelDepthKind::F32), (ow, oh, PixelDepthKind::F32)])?;
+		}
 		match path {
 			AEXLO_RENDER_AUTO => fx.render_frame()?,
 			AEXLO_RENDER_LEGACY => fx.render_with(RenderPath::Legacy)?,

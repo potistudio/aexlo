@@ -130,9 +130,12 @@ int main(int argc, char **argv) {
     perror(argv[2]);
     goto done;
   }
-  fprintf(out, "P6\n%u %u\n255\n", width, height);
-  for (size_t i = 0; i < (size_t)width * height; i++) fwrite(rgba + i * 4, 1, 3, out);
-  if (fclose(out) != 0) {
+  int written = fprintf(out, "P6\n%u %u\n255\n", width, height) > 0;
+  for (size_t i = 0; written && i < (size_t)width * height; i++) {
+    written = fwrite(rgba + i * 4, 1, 3, out) == 3;
+  }
+  /* fclose flushes the buffer, so a full disk may show only there. */
+  if (fclose(out) != 0 || !written) {
     perror(argv[2]);
     goto done;
   }
