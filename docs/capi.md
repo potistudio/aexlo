@@ -107,15 +107,15 @@ Every function follows these rules.
   separate threads.
 - **No unwinding into C.** If aexlo panics internally, it catches the panic
   and returns `AEXLO_ERR_PANIC` instead of unwinding into C. Free the
-  instance afterwards, as it may be left in an inconsistent state. When
+  instance afterwards, as it may be left in an inconsistent state. If
   `aexlo_free` itself returns `AEXLO_ERR_PANIC`, the instance is already
   freed.
 - **Structs that grow.** `AexloLoadOptions` and `AexloParamInfo` start with
-  `struct_size`. Always set it to `sizeof` the struct. Start
-  `AexloLoadOptions` from a zeroed struct (`= {0}` or `memset`): an older
-  library accepts a larger struct only if every byte it does not know,
-  padding included, is zero, so settings are never ignored silently. A
-  `struct_size` over 1024 is refused.
+  `struct_size`. Always set it to `sizeof` the struct. Zero
+  `AexloLoadOptions` first (`= {0}` or `memset`), padding included. An older
+  library accepts a larger struct only when every byte it does not know is
+  zero, so settings are never ignored silently. Any `struct_size` over 1024
+  is refused.
   For `AexloParamInfo`, aexlo writes only the fields that fit in
   `struct_size`.
 - **Enumerations are integers.** `AexloDepth`, `AexloOrder`,

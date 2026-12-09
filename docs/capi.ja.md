@@ -85,8 +85,8 @@ aexlo_free(fx);
   ```
 
 - **インスタンスは 1 つのスレッドで使う**：インスタンスは、それを読み込んだスレッドに紐づきます。別のスレッドから呼び出すと、`aexlo_free` を含めて何も実行せず `AEXLO_ERR_WRONG_THREAD` を返します。プラグインは GPU コンテキストやウィンドウハンドルなどの状態をスレッドごとに持つため、After Effects も 1 つのインスタンスを 1 つのスレッドからしか動かしません。別のインスタンスであれば、別々のスレッドで同時に動かせます。
-- **パニックを C 側に伝えない**：aexlo の内部でパニックが起きても、C 側に巻き戻さず `AEXLO_ERR_PANIC` を返します。インスタンスの状態が不整合になっている可能性があるため、そのあとはインスタンスを解放してください。ただし `aexlo_free` 自体が `AEXLO_ERR_PANIC` を返した場合は、インスタンスはすでに解放されています。
-- **拡張できる構造体**：`AexloLoadOptions` と `AexloParamInfo` は、先頭に `struct_size` を持ちます。構造体を渡す前に、必ず `sizeof` の値を設定してください。`AexloLoadOptions` は、`= {0}` や `memset` で構造体全体を 0 にしてから使ってください。ヘッダより古いライブラリは、自分が知らないバイトがパディングも含めてすべて 0 のときに限り大きい構造体を受け付けるため、指定した設定が黙って無視されることはありません。1024 を超える `struct_size` は受け付けません。`AexloParamInfo` では、`struct_size` の範囲に収まるフィールドだけが書き込まれます。
+- **パニックを C 側に伝えない**：aexlo の内部でパニックが起きても、C 側に巻き戻さず `AEXLO_ERR_PANIC` を返します。インスタンスの状態が不整合になっている可能性があるため、そのあとはインスタンスを解放してください。ただし、`aexlo_free` 自体が `AEXLO_ERR_PANIC` を返した場合は、インスタンスはすでに解放されています。
+- **拡張できる構造体**：`AexloLoadOptions` と `AexloParamInfo` は、先頭に `struct_size` を持ちます。構造体を渡す前に、必ず `sizeof` の値を設定してください。`AexloLoadOptions` は、パディングも含めて `= {0}` や `memset` で構造体全体を 0 にしてから使ってください。ヘッダより古いライブラリは、未知のバイトがすべて 0 のときに限り大きい構造体を受け付けるため、指定した設定が黙って無視されることはありません。1024 を超える `struct_size` は受け付けません。`AexloParamInfo` では、`struct_size` の範囲に収まるフィールドだけが書き込まれます。
 - **列挙型は整数**：`AexloDepth`、`AexloOrder`、`AexloRenderPath`、`AexloParamKind`、`AexloStatus` は、`int32_t` 型と `#define` 定数で定義しています。該当する定数のない値を渡すと `AEXLO_ERR_INVALID_ARGUMENT` を返します（`aexlo_set_param` の `AexloParamKind` では `AEXLO_ERR_PARAM` になります）。
 - **バージョン**：`aexlo_abi_version()` は、ライブラリが実装している C API のバージョンを返します。ヘッダの `AEXLO_ABI_VERSION` と一致するか確認してください。
 
@@ -106,7 +106,7 @@ aexlo_free(fx);
 | `aexlo_param_choice` | ポップアップパラメータの選択肢ラベル（1 始まり）を取得する |
 | `aexlo_get_param` / `aexlo_set_param` | パラメータの値を読み書きする |
 | `aexlo_set_input` | 画像のコピーを入力レイヤーに設定する |
-| `aexlo_set_output_size` | 出力フレームのサイズを設定する（各辺 `AEXLO_MAX_SIZE`（30000）まで） |
+| `aexlo_set_output_size` | 出力フレームのサイズを各辺 `AEXLO_MAX_SIZE`（30000）までの範囲で設定する |
 | `aexlo_set_time` | 次回の描画に使う時刻を設定する |
 | `aexlo_render` | 指定した描画経路でフレームを描画する |
 | `aexlo_output_info` | 出力フレームのサイズとビット深度を取得する |
