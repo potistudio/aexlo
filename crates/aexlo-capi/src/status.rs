@@ -45,13 +45,18 @@ thread_local! {
 	static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// The message of the last failed call on this thread.
+/// The message of the last failed call on this thread. Empty once the
+/// thread has begun to destroy its thread-locals.
 pub(crate) fn last_error() -> String {
-	LAST_ERROR.with(|e| e.borrow().clone())
+	LAST_ERROR.try_with(|e| e.borrow().clone()).unwrap_or_default()
 }
 
+/// Record the message of a failed call. A call made while the thread
+/// destroys its thread-locals, such as from a C++ `thread_local`
+/// destructor, has nowhere to keep it, and it is dropped: `guard` runs this
+/// outside `catch_unwind`, so it must not panic.
 fn set_last_error(message: String) {
-	LAST_ERROR.with(|e| *e.borrow_mut() = message);
+	let _ = LAST_ERROR.try_with(|e| *e.borrow_mut() = message);
 }
 
 /// A failed call: the status to return and the message for `aexlo_last_error`.

@@ -33,7 +33,7 @@ use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
 use std::thread::{self, ThreadId};
 
-use aexlo::{Host, Loader, PluginInstance, RenderPath, Time};
+use aexlo::{Host, Loader, PixelDepthKind, PluginInstance, RenderPath, Time};
 
 use convert::*;
 pub use status::*;
@@ -44,8 +44,9 @@ pub use types::*;
 /// from different releases.
 pub const AEXLO_ABI_VERSION: u32 = 1;
 
-/// The largest width or height `aexlo_load` and `aexlo_set_output_size`
-/// accept: the largest layer and composition After Effects allows.
+/// The largest width or height `aexlo_load`, `aexlo_set_input` and
+/// `aexlo_set_output_size` accept: the largest layer and composition After
+/// Effects allows.
 pub const AEXLO_MAX_SIZE: u32 = 30000;
 
 /// A loaded plugin instance. Create it with `aexlo_load` or
@@ -55,36 +56,52 @@ pub struct AexloInstance {
 	fx: PluginInstance,
 }
 
-impl AexloInstance {
-	fn check_thread(&self) -> Result<(), Failure> {
-		if thread::current().id() == self.owner {
-			Ok(())
-		} else {
-			Err(Failure::new(
-				AEXLO_ERR_WRONG_THREAD,
-				"the instance was used from a thread other than the one that loaded it",
-			))
-		}
+/// Fail unless `fx` is an instance of the calling thread.
+///
+/// Only `owner` is read, through the raw pointer, before any reference to the
+/// instance exists: a call from another thread may run while the owner
+/// thread holds a reference to `fx` in a call of its own, and must not make
+/// one too. `owner` never changes after the instance is made, and the
+/// references [`instance_mut`] and [`instance`] return cover `fx` only.
+///
+/// # Safety
+/// `fx` must be NULL or an instance from `aexlo_load*` not yet freed.
+unsafe fn check_owner(fx: *const AexloInstance) -> Result<(), Failure> {
+	if fx.is_null() {
+		return Err(Failure::invalid("instance is NULL"));
+	}
+	// SAFETY: a live instance, by the caller's contract; `owner` is never
+	// written after the instance is made, so reading it races with nothing.
+	let owner = unsafe { (&raw const (*fx).owner).read() };
+	if thread::current().id() == owner {
+		Ok(())
+	} else {
+		Err(Failure::new(
+			AEXLO_ERR_WRONG_THREAD,
+			"the instance was used from a thread other than the one that loaded it",
+		))
 	}
 }
 
 /// # Safety
-/// `fx` must be NULL or an instance from `aexlo_load*` not yet freed, with no
-/// other reference to it alive.
-unsafe fn instance_mut<'a>(fx: *mut AexloInstance) -> Result<&'a mut AexloInstance, Failure> {
+/// `fx` must be NULL or an instance from `aexlo_load*` not yet freed. On the
+/// owner thread, no other reference to its plugin instance may be alive.
+unsafe fn instance_mut<'a>(fx: *mut AexloInstance) -> Result<&'a mut PluginInstance, Failure> {
 	// SAFETY: the caller's contract.
-	let fx = unsafe { fx.as_mut() }.ok_or_else(|| Failure::invalid("instance is NULL"))?;
-	fx.check_thread()?;
-	Ok(fx)
+	unsafe { check_owner(fx) }?;
+	// SAFETY: a live instance used from its owner thread, which holds no other
+	// reference to it, by the caller's contract.
+	Ok(unsafe { &mut (*fx).fx })
 }
 
 /// # Safety
 /// `fx` must be NULL or an instance from `aexlo_load*` not yet freed.
-unsafe fn instance<'a>(fx: *const AexloInstance) -> Result<&'a AexloInstance, Failure> {
+unsafe fn instance<'a>(fx: *const AexloInstance) -> Result<&'a PluginInstance, Failure> {
 	// SAFETY: the caller's contract.
-	let fx = unsafe { fx.as_ref() }.ok_or_else(|| Failure::invalid("instance is NULL"))?;
-	fx.check_thread()?;
-	Ok(fx)
+	unsafe { check_owner(fx) }?;
+	// SAFETY: a live instance used from its owner thread, by the caller's
+	// contract.
+	Ok(unsafe { &(*fx).fx })
 }
 
 /// Write `value` through `out`, or fail when `out` is NULL.
@@ -100,8 +117,8 @@ unsafe fn put<T>(out: *mut T, value: T, what: &str) -> Result<(), Failure> {
 	Ok(())
 }
 
-/// A frame size aexlo can allocate: aexlo aborts the process when a frame
-/// does not fit in memory, so sizes are held to After Effects' limit.
+/// A frame size within After Effects' limit. It does not promise the frame
+/// fits in memory; see [`reserve_frames`] for that.
 fn check_size(width: u32, height: u32) -> Result<(), Failure> {
 	let fits = |n: u32| (1..=AEXLO_MAX_SIZE).contains(&n);
 	if !fits(width) || !fits(height) {
@@ -126,14 +143,20 @@ unsafe fn finish_load(
 	// SAFETY: the caller's contract.
 	let opts = unsafe { load_options(opts) }?;
 	let mut loader = loader.keep_loaded(opts.keep_loaded);
+	let mut frames = Vec::new();
 	if let Some((w, h)) = opts.size {
 		check_size(w, h)?;
 		loader = loader.size(w, h);
+		frames.push((w, h, PixelDepthKind::U8));
 	}
 	if let Some((w, h)) = opts.output_size {
 		check_size(w, h)?;
 		loader = loader.output_size(w, h);
 	}
+	if let Some((w, h)) = opts.output_size.or(opts.size) {
+		frames.push((w, h, PixelDepthKind::U8));
+	}
+	reserve_frames(&frames)?;
 	let fx = loader.load()?;
 	let handle = Box::into_raw(Box::new(AexloInstance {
 		owner: thread::current().id(),
@@ -238,7 +261,8 @@ pub unsafe extern "C" fn aexlo_load_entry(
 }
 
 /// Free an instance: run its sequence and global setdown and unload the
-/// plugin, unless it was loaded with `keep_loaded`. NULL does nothing.
+/// plugin, unless it was loaded with `AEXLO_LOAD_KEEP_LOADED`. NULL does
+/// nothing.
 ///
 /// From a thread other than the one that loaded it, this frees nothing and
 /// returns `AEXLO_ERR_WRONG_THREAD`.
@@ -253,7 +277,7 @@ pub unsafe extern "C" fn aexlo_free(fx: *mut AexloInstance) -> AexloStatus {
 			return Ok(());
 		}
 		// SAFETY: the caller's contract.
-		unsafe { instance(fx) }?;
+		unsafe { check_owner(fx) }?;
 		// SAFETY: made by `Box::into_raw` in `finish_load`, used from its
 		// owner thread, and the caller does not use it again.
 		drop(unsafe { Box::from_raw(fx) });
@@ -278,7 +302,7 @@ pub unsafe extern "C" fn aexlo_about(
 ) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let about = unsafe { instance_mut(fx) }?.fx.about()?;
+		let about = unsafe { instance_mut(fx) }?.about()?;
 		// SAFETY: the caller's contract.
 		unsafe { write_string(&about, buf, cap, out_len) }
 	})
@@ -293,7 +317,7 @@ pub unsafe extern "C" fn aexlo_about(
 pub unsafe extern "C" fn aexlo_param_count(fx: *const AexloInstance, out: *mut usize) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let count = unsafe { instance(fx) }?.fx.param_count();
+		let count = unsafe { instance(fx) }?.param_count();
 		// SAFETY: the caller's contract.
 		unsafe { put(out, count, "out") }
 	})
@@ -324,7 +348,7 @@ pub unsafe extern "C" fn aexlo_param_info(
 ) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &unsafe { instance(fx) }?.fx;
+		let fx = unsafe { instance(fx) }?;
 		check_index(fx, index)?;
 		if out.is_null() {
 			return Err(Failure::invalid("out is NULL"));
@@ -335,12 +359,12 @@ pub unsafe extern "C" fn aexlo_param_info(
 			kind: fx.param_kind(index).map_or(AEXLO_PARAM_UNKNOWN, kind_of),
 			flags: fx.param_flags(index).map_or(0, |f| f.bits()),
 			ui_flags: fx.param_ui_flags(index).map_or(0, |f| f.bits()),
+			choice_count: fx.param_choices(index).map_or(0, |c| c.len() as u32),
 			hidden: fx.param_hidden(index),
 			disabled: fx.param_disabled(index),
 			has_range: range.is_some(),
 			range_min: range.map_or(0.0, |r| r.0),
 			range_max: range.map_or(0.0, |r| r.1),
-			choice_count: fx.param_choices(index).map_or(0, |c| c.len() as u32),
 		};
 		// SAFETY: the caller's contract.
 		unsafe { write_sized(out, &info, "AexloParamInfo") }
@@ -363,7 +387,7 @@ pub unsafe extern "C" fn aexlo_param_name(
 ) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &unsafe { instance(fx) }?.fx;
+		let fx = unsafe { instance(fx) }?;
 		check_index(fx, index)?;
 		let name = fx.param_name(index).unwrap_or_default();
 		// SAFETY: the caller's contract.
@@ -389,7 +413,7 @@ pub unsafe extern "C" fn aexlo_param_choice(
 ) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &unsafe { instance(fx) }?.fx;
+		let fx = unsafe { instance(fx) }?;
 		check_index(fx, index)?;
 		let choices = fx
 			.param_choices(index)
@@ -423,7 +447,7 @@ pub unsafe extern "C" fn aexlo_get_param(
 ) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &unsafe { instance(fx) }?.fx;
+		let fx = unsafe { instance(fx) }?;
 		check_index(fx, index)?;
 		let value = fx
 			.get_param(index)
@@ -451,7 +475,7 @@ pub unsafe extern "C" fn aexlo_set_param(
 ) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		let fx = unsafe { instance_mut(fx) }?;
 		// SAFETY: the caller's contract; `AexloParamValue` is an integer and a
 		// union, valid for any bits.
 		let value = unsafe { value.as_ref() }.ok_or_else(|| Failure::invalid("value is NULL"))?;
@@ -462,9 +486,9 @@ pub unsafe extern "C" fn aexlo_set_param(
 
 // --- Rendering ---------------------------------------------------------------
 
-/// Set the input layer to a copy of `image`. Its depth becomes the depth of
-/// the render. The output size does not follow; set it with
-/// `aexlo_set_output_size`.
+/// Set the input layer to a copy of `image`, up to `AEXLO_MAX_SIZE` on each
+/// side. Its depth becomes the depth of the render. The output size does not
+/// follow; set it with `aexlo_set_output_size`.
 ///
 /// # Safety
 /// `fx` a live instance or NULL; `image` NULL or readable, with `data`
@@ -474,11 +498,18 @@ pub unsafe extern "C" fn aexlo_set_param(
 pub unsafe extern "C" fn aexlo_set_input(fx: *mut AexloInstance, image: *const AexloImage) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		let fx = unsafe { instance_mut(fx) }?;
 		// SAFETY: the caller's contract; every field is an integer or pointer.
 		let image = unsafe { image.as_ref() }.ok_or_else(|| Failure::invalid("image is NULL"))?;
+		check_size(image.width, image.height)?;
 		// SAFETY: the caller's contract.
-		match unsafe { image_to_layer(image) }? {
+		let layer = unsafe { image_to_layer(image) }?;
+		if layer.kind() != fx.output_depth() {
+			// The output is made again at the new depth.
+			let (w, h) = fx.output_size();
+			reserve_frames(&[(w, h, layer.kind())])?;
+		}
+		match layer {
 			aexlo::AnyLayer::U8(layer) => fx.set_input_layer(layer),
 			aexlo::AnyLayer::U16(layer) => fx.set_input_layer(layer),
 			aexlo::AnyLayer::F32(layer) => fx.set_input_layer(layer),
@@ -495,8 +526,9 @@ pub unsafe extern "C" fn aexlo_set_input(fx: *mut AexloInstance, image: *const A
 pub unsafe extern "C" fn aexlo_set_output_size(fx: *mut AexloInstance, width: u32, height: u32) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		let fx = unsafe { instance_mut(fx) }?;
 		check_size(width, height)?;
+		reserve_frames(&[(width, height, fx.output_depth())])?;
 		fx.set_render_size(width, height);
 		Ok(())
 	})
@@ -510,7 +542,7 @@ pub unsafe extern "C" fn aexlo_set_output_size(fx: *mut AexloInstance, width: u3
 pub unsafe extern "C" fn aexlo_set_time(fx: *mut AexloInstance, time: AexloTime) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		let fx = unsafe { instance_mut(fx) }?;
 		let time = Time::new(time.value, time.step, time.scale)
 			.ok_or_else(|| Failure::invalid("time step and scale must be positive"))?;
 		fx.set_time(time);
@@ -526,7 +558,7 @@ pub unsafe extern "C" fn aexlo_set_time(fx: *mut AexloInstance, time: AexloTime)
 pub unsafe extern "C" fn aexlo_render(fx: *mut AexloInstance, path: AexloRenderPath) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		let fx = unsafe { instance_mut(fx) }?;
 		match path {
 			AEXLO_RENDER_AUTO => fx.render_frame()?,
 			AEXLO_RENDER_LEGACY => fx.render_with(RenderPath::Legacy)?,
@@ -555,7 +587,7 @@ pub unsafe extern "C" fn aexlo_output_info(
 ) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &unsafe { instance(fx) }?.fx;
+		let fx = unsafe { instance(fx) }?;
 		let (w, h) = fx.output_size();
 		// SAFETY: each is NULL or writable, by the caller's contract.
 		unsafe {
@@ -584,7 +616,7 @@ pub unsafe extern "C" fn aexlo_output_info(
 pub unsafe extern "C" fn aexlo_read_output(fx: *const AexloInstance, dst: *const AexloImage) -> AexloStatus {
 	guard(|| {
 		// SAFETY: the caller's contract.
-		let fx = &unsafe { instance(fx) }?.fx;
+		let fx = unsafe { instance(fx) }?;
 		// SAFETY: the caller's contract; every field is an integer or pointer.
 		let dst = unsafe { dst.as_ref() }.ok_or_else(|| Failure::invalid("dst is NULL"))?;
 		// SAFETY: the caller's contract.

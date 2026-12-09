@@ -112,12 +112,11 @@ Every function follows these rules.
   freed.
 - **Structs that grow.** `AexloLoadOptions` and `AexloParamInfo` start with
   `struct_size`. Always set it to `sizeof` the struct. Zero
-  `AexloLoadOptions` first (`= {0}` or `memset`), padding included. An older
-  library accepts a larger struct only when every byte it does not know is
-  zero, so settings are never ignored silently. Any `struct_size` over 1024
-  is refused.
-  For `AexloParamInfo`, aexlo writes only the fields that fit in
-  `struct_size`.
+  `AexloLoadOptions` first (`= {0}` or `memset`). An older library accepts a
+  larger struct only when every byte it does not know is zero, and refuses
+  `AEXLO_LOAD_*` flags it does not know, so settings are never ignored
+  silently. For `AexloParamInfo`, aexlo writes only the fields that fit in
+  `struct_size`. Any `struct_size` over 1024 is refused for both structs.
 - **Enumerations are integers.** `AexloDepth`, `AexloOrder`,
   `AexloRenderPath`, `AexloParamKind`, and `AexloStatus` are `int32_t` types
   with `#define` constants. Passing an unknown value returns
@@ -141,7 +140,7 @@ Every function follows these rules.
 | `aexlo_param_name` | Get a parameter's name |
 | `aexlo_param_choice` | Get a popup parameter's choice label (1-based) |
 | `aexlo_get_param` / `aexlo_set_param` | Read or write a parameter value |
-| `aexlo_set_input` | Copy an image into the input layer |
+| `aexlo_set_input` | Copy an image into the input layer, up to `AEXLO_MAX_SIZE` (30000) on each side |
 | `aexlo_set_output_size` | Set the output frame size, up to `AEXLO_MAX_SIZE` (30000) on each side |
 | `aexlo_set_time` | Set the time for the next render |
 | `aexlo_render` | Render a frame along a render path |
@@ -164,9 +163,11 @@ AEXLO_CAPI_UPDATE_HEADER=1 cargo test -p aexlo-capi --test header
 ```
 
 Once the API is released, do not change existing function signatures or
-struct layouts. Instead, add a new function, or append a field to a struct
-that has `struct_size` with `0` meaning the old behavior. Increment
-`AEXLO_ABI_VERSION` if you break compatibility.
+struct layouts. Instead, add a new function, add an `AEXLO_LOAD_*` flag, or
+append a field to a struct that has `struct_size`, with `0` meaning the old
+behavior. Keep each such struct free of trailing padding, so an appended
+field always changes `sizeof`; a test in `src/types.rs` checks this.
+Increment `AEXLO_ABI_VERSION` if you break compatibility.
 
 ## 6. Limitations
 
@@ -174,5 +175,9 @@ that has `struct_size` with `0` meaning the old behavior. Increment
   crash inside a plugin brings down the whole process. If isolation is
   required, run plugins in a separate process as the `aexlo` CLI does, or
   use [`aexlo-bridge`](wine.md#4-from-a-linux-program).
+- Before allocating a frame, aexlo checks that the memory is available and
+  returns `AEXLO_ERR_LAYER` when it is not. This check is not a guarantee:
+  if memory runs out later, for example because the plugin or another
+  thread took it, the process aborts, as any Rust program does.
 - Host services (`AppHost`), observers, keyframes, layer parameters, masks,
   text layers, and projects are not exposed in the C API yet.

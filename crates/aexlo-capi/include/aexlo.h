@@ -12,8 +12,9 @@
 // from different releases.
 #define AEXLO_ABI_VERSION 1
 
-// The largest width or height `aexlo_load` and `aexlo_set_output_size`
-// accept: the largest layer and composition After Effects allows.
+// The largest width or height `aexlo_load`, `aexlo_set_input` and
+// `aexlo_set_output_size` accept: the largest layer and composition After
+// Effects allows.
 #define AEXLO_MAX_SIZE 30000
 
 // A loaded plugin instance. Create it with `aexlo_load` or
@@ -24,10 +25,14 @@ typedef struct AexloInstance AexloInstance;
 // is one of the `AEXLO_ERR_*` codes, and `aexlo_last_error` describes it.
 typedef int32_t AexloStatus;
 
+// Flags for `AexloLoadOptions.flags`: any of `AEXLO_LOAD_*`, or-ed
+// together.
+typedef uint32_t AexloLoadFlags;
+
 // Options for `aexlo_load` and `aexlo_load_entry`. Start from a zeroed
 // struct (`= {0}` or `memset`), then set `struct_size` and the fields you
 // need: a library older than the header accepts the struct only when the
-// bytes it does not know, padding included, are zero.
+// bytes it does not know are zero.
 typedef struct AexloLoadOptions {
   // `sizeof(AexloLoadOptions)`, so a newer header and an older library
   // can tell which fields the other knows.
@@ -43,10 +48,9 @@ typedef struct AexloLoadOptions {
   uint32_t output_width;
   // See `output_width`.
   uint32_t output_height;
-  // Keep the plugin binary loaded after the instance is freed, until the
-  // process ends, as After Effects does. Some plugins whose threads outlive
-  // the instance need it.
-  bool keep_loaded;
+  // `AEXLO_LOAD_*` flags. A flag this library does not know is refused
+  // with `AEXLO_ERR_INVALID_ARGUMENT`.
+  AexloLoadFlags flags;
 } AexloLoadOptions;
 
 // A plugin entry point (`EffectMain`), for `aexlo_load_entry`. The pointers
@@ -74,6 +78,8 @@ typedef struct AexloParamInfo {
   uint32_t flags;
   // `PF_PUI_*` bits.
   uint32_t ui_flags;
+  // The number of choices of a popup parameter, 0 for other kinds.
+  uint32_t choice_count;
   // Hidden in the Effect Controls panel.
   bool hidden;
   // Shown greyed out in the Effect Controls panel.
@@ -84,8 +90,6 @@ typedef struct AexloParamInfo {
   double range_min;
   // The high end of the slider, for slider parameters.
   double range_max;
-  // The number of choices of a popup parameter, 0 for other kinds.
-  uint32_t choice_count;
 } AexloParamInfo;
 
 // A 2D point.
@@ -264,7 +268,7 @@ typedef int32_t AexloRenderPath;
 #define AEXLO_RENDER_GPU 3
 
 // A type aexlo does not know.
-#define AEXLO_PARAM_UNKNOWN -1
+#define AEXLO_PARAM_UNKNOWN (-1)
 
 // `PF_Param_LAYER`. Index 0 is the effect's own input layer.
 #define AEXLO_PARAM_LAYER 0
@@ -318,6 +322,11 @@ typedef int32_t AexloRenderPath;
 // `PF_Param_POINT_3D`: a 3D point in pixels, value in `point3d`.
 #define AEXLO_PARAM_POINT_3D 18
 
+// Keep the plugin binary loaded after the instance is freed, until the
+// process ends, as After Effects does. Some plugins whose threads outlive
+// the instance need it.
+#define AEXLO_LOAD_KEEP_LOADED 1
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -369,7 +378,8 @@ AexloStatus aexlo_load_entry(AexloEntryPoint entry,
                              struct AexloInstance **out);
 
 // Free an instance: run its sequence and global setdown and unload the
-// plugin, unless it was loaded with `keep_loaded`. NULL does nothing.
+// plugin, unless it was loaded with `AEXLO_LOAD_KEEP_LOADED`. NULL does
+// nothing.
 //
 // From a thread other than the one that loaded it, this frees nothing and
 // returns `AEXLO_ERR_WRONG_THREAD`.
@@ -446,9 +456,9 @@ AexloStatus aexlo_set_param(struct AexloInstance *fx,
                             size_t index,
                             const struct AexloParamValue *value);
 
-// Set the input layer to a copy of `image`. Its depth becomes the depth of
-// the render. The output size does not follow; set it with
-// `aexlo_set_output_size`.
+// Set the input layer to a copy of `image`, up to `AEXLO_MAX_SIZE` on each
+// side. Its depth becomes the depth of the render. The output size does not
+// follow; set it with `aexlo_set_output_size`.
 //
 // # Safety
 // `fx` a live instance or NULL; `image` NULL or readable, with `data`

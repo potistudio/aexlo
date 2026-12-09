@@ -110,10 +110,20 @@ pub struct AexloImage {
 	pub data: *mut c_void,
 }
 
+/// Flags for `AexloLoadOptions.flags`: any of `AEXLO_LOAD_*`, or-ed
+/// together.
+pub type AexloLoadFlags = u32;
+/// Keep the plugin binary loaded after the instance is freed, until the
+/// process ends, as After Effects does. Some plugins whose threads outlive
+/// the instance need it.
+pub const AEXLO_LOAD_KEEP_LOADED: AexloLoadFlags = 1;
+/// Every `AEXLO_LOAD_*` flag this library knows.
+pub(crate) const AEXLO_LOAD_KNOWN_FLAGS: AexloLoadFlags = AEXLO_LOAD_KEEP_LOADED;
+
 /// Options for `aexlo_load` and `aexlo_load_entry`. Start from a zeroed
 /// struct (`= {0}` or `memset`), then set `struct_size` and the fields you
 /// need: a library older than the header accepts the struct only when the
-/// bytes it does not know, padding included, are zero.
+/// bytes it does not know are zero.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct AexloLoadOptions {
@@ -131,10 +141,9 @@ pub struct AexloLoadOptions {
 	pub output_width: u32,
 	/// See `output_width`.
 	pub output_height: u32,
-	/// Keep the plugin binary loaded after the instance is freed, until the
-	/// process ends, as After Effects does. Some plugins whose threads outlive
-	/// the instance need it.
-	pub keep_loaded: bool,
+	/// `AEXLO_LOAD_*` flags. A flag this library does not know is refused
+	/// with `AEXLO_ERR_INVALID_ARGUMENT`.
+	pub flags: AexloLoadFlags,
 }
 
 /// What a parameter is, from `aexlo_param_info`. Set `struct_size` to
@@ -150,6 +159,8 @@ pub struct AexloParamInfo {
 	pub flags: u32,
 	/// `PF_PUI_*` bits.
 	pub ui_flags: u32,
+	/// The number of choices of a popup parameter, 0 for other kinds.
+	pub choice_count: u32,
 	/// Hidden in the Effect Controls panel.
 	pub hidden: bool,
 	/// Shown greyed out in the Effect Controls panel.
@@ -160,8 +171,6 @@ pub struct AexloParamInfo {
 	pub range_min: f64,
 	/// The high end of the slider, for slider parameters.
 	pub range_max: f64,
-	/// The number of choices of a popup parameter, 0 for other kinds.
-	pub choice_count: u32,
 }
 
 /// A 2D point.
@@ -281,6 +290,23 @@ mod tests {
 		for (ours, sdk) in pairs {
 			assert_eq!(ours as i64, sdk as i64);
 		}
+	}
+
+	/// A field appended to a struct that ends in padding can land inside the
+	/// padding and leave `sizeof` unchanged; `struct_size` then cannot tell
+	/// the old struct from the new one. Each growable struct must end with
+	/// its last field.
+	#[test]
+	fn growable_structs_end_without_padding() {
+		use std::mem::offset_of;
+		assert_eq!(
+			size_of::<AexloLoadOptions>(),
+			offset_of!(AexloLoadOptions, flags) + size_of::<AexloLoadFlags>()
+		);
+		assert_eq!(
+			size_of::<AexloParamInfo>(),
+			offset_of!(AexloParamInfo, range_max) + size_of::<f64>()
+		);
 	}
 
 	#[test]

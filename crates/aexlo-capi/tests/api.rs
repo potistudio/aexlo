@@ -177,7 +177,7 @@ fn renders_with_the_parameters_it_was_given() {
 		height: 3,
 		output_width: 0,
 		output_height: 0,
-		keep_loaded: false,
+		flags: 0,
 	};
 	let fx = load(Some(&opts));
 	unsafe {
@@ -279,6 +279,15 @@ fn a_new_input_and_output_size_carry_into_the_render() {
 		assert_eq!(aexlo_set_input(fx, &bad), AEXLO_ERR_INVALID_ARGUMENT);
 		assert!(last_error().contains("depth 12"));
 
+		// Refused before any pixel is read, so the small buffer is safe.
+		let wide = AexloImage {
+			width: AEXLO_MAX_SIZE + 1,
+			height: 1,
+			..input
+		};
+		assert_eq!(aexlo_set_input(fx, &wide), AEXLO_ERR_LAYER);
+		assert!(last_error().contains("30000"), "{}", last_error());
+
 		assert_eq!(aexlo_free(fx), AEXLO_OK);
 	}
 }
@@ -331,7 +340,7 @@ fn bad_arguments_fail_with_a_message() {
 			height: 0,
 			output_width: 0,
 			output_height: 0,
-			keep_loaded: false,
+			flags: 0,
 		};
 		assert_eq!(
 			aexlo_load_entry(Some(fake), &zero_size, &mut fx),

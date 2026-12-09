@@ -6,6 +6,33 @@
 
 use std::path::Path;
 
+/// cbindgen writes a negative constant as `#define NAME -1`, and an
+/// expression such as `x -NAME` then becomes `x --1`, which does not
+/// compile. Wrap each such value in parentheses.
+fn parenthesize_negative_defines(header: &str) -> String {
+	let mut out = String::with_capacity(header.len());
+	for line in header.split_inclusive('\n') {
+		let (text, newline) = line.split_at(line.trim_end_matches(['\r', '\n']).len());
+		match text.strip_prefix("#define ").and_then(|rest| rest.split_once(' ')) {
+			Some((name, value)) if value.starts_with('-') => {
+				out.push_str(&format!("#define {name} ({value})"));
+			}
+			_ => out.push_str(text),
+		}
+		out.push_str(newline);
+	}
+	out
+}
+
+#[test]
+fn negative_defines_get_parentheses() {
+	let header = "#define A -1\n#define B 2\n#define C (-3)\nint x;\n";
+	assert_eq!(
+		parenthesize_negative_defines(header),
+		"#define A (-1)\n#define B 2\n#define C (-3)\nint x;\n"
+	);
+}
+
 #[test]
 fn header_matches_the_crate() {
 	let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -18,6 +45,7 @@ fn header_matches_the_crate() {
 	let mut generated = Vec::new();
 	bindings.write(&mut generated);
 	let generated = String::from_utf8(generated).expect("UTF-8 header");
+	let generated = parenthesize_negative_defines(&generated);
 
 	let path = dir.join("include/aexlo.h");
 	if std::env::var_os("AEXLO_CAPI_UPDATE_HEADER").is_some() {

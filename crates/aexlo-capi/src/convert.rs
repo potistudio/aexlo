@@ -107,12 +107,6 @@ pub(crate) fn field<F: Copy>(bytes: &[u8], offset: usize) -> F {
 	unsafe { bytes.as_ptr().add(offset).cast::<F>().read_unaligned() }
 }
 
-/// A `bool` field of a struct read with [`read_sized`]. Read as a byte, so a
-/// byte other than 0 or 1 from C means true instead of undefined behavior.
-pub(crate) fn bool_field(bytes: &[u8], offset: usize) -> bool {
-	field::<u8>(bytes, offset) != 0
-}
-
 /// The load options, decoded.
 pub(crate) struct LoadOptions {
 	pub(crate) size: Option<(u32, u32)>,
@@ -133,6 +127,13 @@ pub(crate) unsafe fn load_options(opts: *const AexloLoadOptions) -> Result<LoadO
 	}
 	// SAFETY: the caller's contract.
 	let bytes = unsafe { read_sized(opts, "AexloLoadOptions") }?;
+	let flags: AexloLoadFlags = field(&bytes, offset_of!(AexloLoadOptions, flags));
+	let unknown = flags & !AEXLO_LOAD_KNOWN_FLAGS;
+	if unknown != 0 {
+		return Err(Failure::invalid(format!(
+			"AexloLoadOptions.flags sets bits this aexlo does not know ({unknown:#x}); update the aexlo library"
+		)));
+	}
 	let pair = |w: usize, h: usize, what: &str| -> Result<Option<(u32, u32)>, Failure> {
 		match (field::<u32>(&bytes, w), field::<u32>(&bytes, h)) {
 			(0, 0) => Ok(None),
@@ -151,12 +152,13 @@ pub(crate) unsafe fn load_options(opts: *const AexloLoadOptions) -> Result<LoadO
 			offset_of!(AexloLoadOptions, output_height),
 			"output_width and output_height",
 		)?,
-		keep_loaded: bool_field(&bytes, offset_of!(AexloLoadOptions, keep_loaded)),
+		keep_loaded: flags & AEXLO_LOAD_KEEP_LOADED != 0,
 	})
 }
 
 /// Copy `info` into the caller's struct, as many bytes as its `struct_size`
-/// says it has, leaving `struct_size` as the caller set it.
+/// says it has, leaving `struct_size` as the caller set it. A size over
+/// [`MAX_STRUCT_SIZE`] is refused, as [`read_sized`] refuses it.
 ///
 /// # Safety
 /// `out` must point to a writable struct that starts with its `uint32_t`
@@ -164,7 +166,7 @@ pub(crate) unsafe fn load_options(opts: *const AexloLoadOptions) -> Result<LoadO
 pub(crate) unsafe fn write_sized<T>(out: *mut T, value: &T, what: &str) -> Result<(), Failure> {
 	// SAFETY: the caller's struct starts with its `uint32_t` size.
 	let size = unsafe { out.cast::<u32>().read_unaligned() } as usize;
-	if size < size_of::<u32>() {
+	if size < size_of::<u32>() || size > MAX_STRUCT_SIZE {
 		return Err(Failure::invalid(format!(
 			"{what}.struct_size is {size}; set it to sizeof({what})"
 		)));
@@ -184,6 +186,35 @@ pub(crate) unsafe fn write_sized<T>(out: *mut T, value: &T, what: &str) -> Resul
 }
 
 // --- Images ------------------------------------------------------------------
+
+/// Fail with `AEXLO_ERR_LAYER` when the frames, `(width, height, depth)`
+/// each, cannot be allocated now, instead of letting the allocation abort
+/// the process later.
+///
+/// Rust aborts the process when an allocation fails, and aexlo allocates
+/// frames with infallible allocations. This asks the allocator for all the
+/// frames' bytes at once and gives them back untouched. It is a check, not a
+/// promise: other threads, or the plugin, may take the memory before aexlo
+/// allocates the frames.
+pub(crate) fn reserve_frames(frames: &[(u32, u32, PixelDepthKind)]) -> Result<(), Failure> {
+	let bytes = frames.iter().try_fold(0usize, |total, &(w, h, kind)| {
+		(w as usize)
+			.checked_mul(h as usize)?
+			.checked_mul(4 * kind.bits() as usize / 8)?
+			.checked_add(total)
+	});
+	let reserved = bytes.and_then(|bytes| Vec::<u8>::new().try_reserve_exact(bytes).ok());
+	reserved.ok_or_else(|| {
+		let sizes: Vec<String> = frames
+			.iter()
+			.map(|(w, h, kind)| format!("{w}x{h} at {} bpc", kind.bits()))
+			.collect();
+		Failure::new(
+			AEXLO_ERR_LAYER,
+			format!("not enough memory for frames of {}", sizes.join(" and ")),
+		)
+	})
+}
 
 /// The depth an `AexloDepth` names.
 pub(crate) fn depth_kind(depth: AexloDepth) -> Result<PixelDepthKind, Failure> {
@@ -257,7 +288,13 @@ fn layout<D: PixelDepth>(image: &AexloImage) -> Result<Layout, Failure> {
 unsafe fn read_layer<D: PixelDepth>(image: &AexloImage) -> Result<Layer<D>, Failure> {
 	let l = layout::<D>(image)?;
 	let channel = size_of::<D::Depth>();
-	let mut pixels = Vec::with_capacity(l.width * l.height);
+	let mut pixels = Vec::new();
+	pixels.try_reserve_exact(l.width * l.height).map_err(|_| {
+		Failure::new(
+			AEXLO_ERR_LAYER,
+			format!("not enough memory to copy a {}x{} image", l.width, l.height),
+		)
+	})?;
 	for y in 0..l.height {
 		// SAFETY: row `y` starts inside the caller's buffer (checked size).
 		let row = unsafe { image.data.cast::<u8>().add(y * l.row_bytes) };
@@ -337,6 +374,7 @@ pub(crate) unsafe fn layer_to_image(layer: &AnyLayer, image: &AexloImage) -> Res
 	let layer = if layer.kind() == kind {
 		layer
 	} else {
+		reserve_frames(&[(layer.width(), layer.height(), kind)])?;
 		converted = layer.convert(kind);
 		&converted
 	};
@@ -542,7 +580,7 @@ mod tests {
 				height: 0,
 				output_width: 0,
 				output_height: 0,
-				keep_loaded: true,
+				flags: AEXLO_LOAD_KEEP_LOADED,
 			},
 			extra: 0,
 		};
@@ -551,6 +589,55 @@ mod tests {
 		newer.extra = 1;
 		let ptr = (&raw const newer).cast::<AexloLoadOptions>();
 		assert!(unsafe { load_options(ptr) }.is_err());
+	}
+
+	#[test]
+	fn unknown_load_flags_are_refused() {
+		let opts = AexloLoadOptions {
+			struct_size: size_of::<AexloLoadOptions>() as u32,
+			width: 0,
+			height: 0,
+			output_width: 0,
+			output_height: 0,
+			flags: AEXLO_LOAD_KEEP_LOADED | 1 << 31,
+		};
+		let err = unsafe { load_options(&opts) }.err().unwrap();
+		assert!(err.message.contains("0x80000000"), "{}", err.message);
+	}
+
+	#[test]
+	fn a_param_info_size_over_the_limit_is_refused() {
+		let mut block = vec![0u8; 4096];
+		block[..4].copy_from_slice(&4096u32.to_ne_bytes());
+		let info = AexloParamInfo {
+			struct_size: 0,
+			kind: 0,
+			flags: 0,
+			ui_flags: 0,
+			choice_count: 0,
+			hidden: false,
+			disabled: false,
+			has_range: false,
+			range_min: 0.0,
+			range_max: 0.0,
+		};
+		let out = block.as_mut_ptr().cast::<AexloParamInfo>();
+		assert!(unsafe { write_sized(out, &info, "AexloParamInfo") }.is_err());
+		assert!(block[4..].iter().all(|&b| b == 0), "nothing is written");
+	}
+
+	#[test]
+	fn frames_that_cannot_be_allocated_fail_instead_of_aborting() {
+		// The byte count overflows `usize`.
+		let overflow = (u32::MAX, u32::MAX, PixelDepthKind::F32);
+		// The byte count fits in `usize`, but no allocator can give it.
+		let refused = (u32::MAX, 1 << 29, PixelDepthKind::U8);
+		for frame in [overflow, refused] {
+			let err = reserve_frames(&[frame]).unwrap_err();
+			assert_eq!(err.status, AEXLO_ERR_LAYER);
+			assert!(err.message.contains("not enough memory"), "{}", err.message);
+		}
+		reserve_frames(&[(4, 3, PixelDepthKind::U8), (4, 3, PixelDepthKind::F32)]).unwrap();
 	}
 
 	#[test]
