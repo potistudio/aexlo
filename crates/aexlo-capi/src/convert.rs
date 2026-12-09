@@ -60,12 +60,18 @@ pub(crate) unsafe fn write_string(s: &str, buf: *mut c_char, cap: usize, out_len
 
 // --- Structs that carry their size -------------------------------------------
 
+/// The largest `struct_size` accepted from a caller. Far above any size the
+/// API's structs will grow to.
+const MAX_STRUCT_SIZE: usize = 1024;
+
 /// The bytes of a caller's `struct_size`-prefixed struct `T`, as many as both
 /// sides know, zero-filled past what the caller's struct holds.
 ///
 /// A caller whose struct is larger than this library's `T` (a newer header)
-/// is accepted only when the fields this library does not know are all zero,
-/// so a setting it asked for is never ignored without a word.
+/// is accepted only when the bytes this library does not know are all zero,
+/// so a setting it asked for is never ignored without a word. A size over
+/// [`MAX_STRUCT_SIZE`] is refused before anything past `T` is read, so a
+/// wrong `struct_size` cannot send the scan far outside the struct.
 ///
 /// # Safety
 /// `ptr` must point to a readable struct that starts with a `uint32_t`
@@ -73,7 +79,7 @@ pub(crate) unsafe fn write_string(s: &str, buf: *mut c_char, cap: usize, out_len
 pub(crate) unsafe fn read_sized<T>(ptr: *const T, what: &str) -> Result<Vec<u8>, Failure> {
 	// SAFETY: the caller's struct starts with its `uint32_t` size.
 	let size = unsafe { ptr.cast::<u32>().read_unaligned() } as usize;
-	if size < size_of::<u32>() {
+	if size < size_of::<u32>() || size > MAX_STRUCT_SIZE {
 		return Err(Failure::invalid(format!(
 			"{what}.struct_size is {size}; set it to sizeof({what})"
 		)));
@@ -246,7 +252,8 @@ fn layout<D: PixelDepth>(image: &AexloImage) -> Result<Layout, Failure> {
 }
 
 /// # Safety
-/// `image.data` must be readable for `row_bytes * height` bytes.
+/// `image.data` must be readable for `height` rows of `row_bytes` bytes
+/// (a packed row when `row_bytes` is 0).
 unsafe fn read_layer<D: PixelDepth>(image: &AexloImage) -> Result<Layer<D>, Failure> {
 	let l = layout::<D>(image)?;
 	let channel = size_of::<D::Depth>();
@@ -272,8 +279,8 @@ unsafe fn read_layer<D: PixelDepth>(image: &AexloImage) -> Result<Layer<D>, Fail
 /// The caller's image as a layer, copied.
 ///
 /// # Safety
-/// `image.data` must be readable for `row_bytes * height` bytes (with
-/// `row_bytes` 0 meaning a packed row).
+/// `image.data` must be readable for `height` rows of `row_bytes` bytes
+/// (a packed row when `row_bytes` is 0).
 pub(crate) unsafe fn image_to_layer(image: &AexloImage) -> Result<AnyLayer, Failure> {
 	// SAFETY: the caller's contract.
 	unsafe {
@@ -286,7 +293,8 @@ pub(crate) unsafe fn image_to_layer(image: &AexloImage) -> Result<AnyLayer, Fail
 }
 
 /// # Safety
-/// `image.data` must be writable for `row_bytes * height` bytes.
+/// `image.data` must be writable for `height` rows of `row_bytes` bytes
+/// (a packed row when `row_bytes` is 0).
 unsafe fn write_layer<D: PixelDepth>(layer: &Layer<D>, image: &AexloImage) -> Result<(), Failure> {
 	let l = layout::<D>(image)?;
 	let channel = size_of::<D::Depth>();
@@ -309,7 +317,8 @@ unsafe fn write_layer<D: PixelDepth>(layer: &Layer<D>, image: &AexloImage) -> Re
 /// and channel order. The sizes must match.
 ///
 /// # Safety
-/// `image.data` must be writable for `row_bytes * height` bytes.
+/// `image.data` must be writable for `height` rows of `row_bytes` bytes
+/// (a packed row when `row_bytes` is 0).
 pub(crate) unsafe fn layer_to_image(layer: &AnyLayer, image: &AexloImage) -> Result<(), Failure> {
 	if (image.width, image.height) != (layer.width(), layer.height()) {
 		return Err(Failure::new(

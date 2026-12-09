@@ -32,7 +32,7 @@ pub const AEXLO_ERR_BUFFER_TOO_SMALL: AexloStatus = 7;
 /// The instance was used from a thread other than the one that loaded it.
 pub const AEXLO_ERR_WRONG_THREAD: AexloStatus = 8;
 /// aexlo panicked. The instance may be left in an inconsistent state, so free
-/// it.
+/// it, unless this came from `aexlo_free`: the instance is freed then.
 pub const AEXLO_ERR_PANIC: AexloStatus = 9;
 /// The plugin stopped because the render was cancelled.
 pub const AEXLO_ERR_CANCELLED: AexloStatus = 10;

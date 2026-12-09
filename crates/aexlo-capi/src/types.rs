@@ -110,8 +110,10 @@ pub struct AexloImage {
 	pub data: *mut c_void,
 }
 
-/// Options for `aexlo_load` and `aexlo_load_entry`. Zero every field you do
-/// not set, then set `struct_size`.
+/// Options for `aexlo_load` and `aexlo_load_entry`. Start from a zeroed
+/// struct (`= {0}` or `memset`), then set `struct_size` and the fields you
+/// need: a library older than the header accepts the struct only when the
+/// bytes it does not know, padding included, are zero.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct AexloLoadOptions {
@@ -119,7 +121,8 @@ pub struct AexloLoadOptions {
 	/// can tell which fields the other knows.
 	pub struct_size: u32,
 	/// The frame size setup commands see: an opaque black 8 bpc input and an
-	/// output of this size. 0 and 0 for aexlo's default.
+	/// output of this size, up to `AEXLO_MAX_SIZE` on each side. 0 and 0 for
+	/// aexlo's default.
 	pub width: u32,
 	/// See `width`.
 	pub height: u32,

@@ -12,6 +12,10 @@
 // from different releases.
 #define AEXLO_ABI_VERSION 1
 
+// The largest width or height `aexlo_load` and `aexlo_set_output_size`
+// accept: the largest layer and composition After Effects allows.
+#define AEXLO_MAX_SIZE 30000
+
 // A loaded plugin instance. Create it with `aexlo_load` or
 // `aexlo_load_entry`, and free it with `aexlo_free` on the same thread.
 typedef struct AexloInstance AexloInstance;
@@ -20,14 +24,17 @@ typedef struct AexloInstance AexloInstance;
 // is one of the `AEXLO_ERR_*` codes, and `aexlo_last_error` describes it.
 typedef int32_t AexloStatus;
 
-// Options for `aexlo_load` and `aexlo_load_entry`. Zero every field you do
-// not set, then set `struct_size`.
+// Options for `aexlo_load` and `aexlo_load_entry`. Start from a zeroed
+// struct (`= {0}` or `memset`), then set `struct_size` and the fields you
+// need: a library older than the header accepts the struct only when the
+// bytes it does not know, padding included, are zero.
 typedef struct AexloLoadOptions {
   // `sizeof(AexloLoadOptions)`, so a newer header and an older library
   // can tell which fields the other knows.
   uint32_t struct_size;
   // The frame size setup commands see: an opaque black 8 bpc input and an
-  // output of this size. 0 and 0 for aexlo's default.
+  // output of this size, up to `AEXLO_MAX_SIZE` on each side. 0 and 0 for
+  // aexlo's default.
   uint32_t width;
   // See `width`.
   uint32_t height;
@@ -215,7 +222,7 @@ typedef int32_t AexloRenderPath;
 #define AEXLO_ERR_WRONG_THREAD 8
 
 // aexlo panicked. The instance may be left in an inconsistent state, so free
-// it.
+// it, unless this came from `aexlo_free`: the instance is freed then.
 #define AEXLO_ERR_PANIC 9
 
 // The plugin stopped because the render was cancelled.
@@ -445,10 +452,11 @@ AexloStatus aexlo_set_param(struct AexloInstance *fx,
 //
 // # Safety
 // `fx` a live instance or NULL; `image` NULL or readable, with `data`
-// readable for `row_bytes * height` bytes.
+// readable for `height` rows of `row_bytes` bytes (`width * 4 * bytes per
+// channel` when `row_bytes` is 0).
 AexloStatus aexlo_set_input(struct AexloInstance *fx, const struct AexloImage *image);
 
-// Set the size of the output frame.
+// Set the size of the output frame, up to `AEXLO_MAX_SIZE` on each side.
 //
 // # Safety
 // `fx` a live instance or NULL.
@@ -480,7 +488,8 @@ AexloStatus aexlo_output_info(const struct AexloInstance *fx,
 //
 // # Safety
 // `fx` a live instance or NULL; `dst` NULL or readable, with `data`
-// writable for `row_bytes * height` bytes.
+// writable for `height` rows of `row_bytes` bytes (`width * 4 * bytes per
+// channel` when `row_bytes` is 0).
 AexloStatus aexlo_read_output(const struct AexloInstance *fx, const struct AexloImage *dst);
 
 #ifdef __cplusplus

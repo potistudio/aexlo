@@ -107,11 +107,15 @@ Every function follows these rules.
   separate threads.
 - **No unwinding into C.** If aexlo panics internally, it catches the panic
   and returns `AEXLO_ERR_PANIC` instead of unwinding into C. Free the
-  instance afterwards, as it may be left in an inconsistent state.
+  instance afterwards, as it may be left in an inconsistent state. When
+  `aexlo_free` itself returns `AEXLO_ERR_PANIC`, the instance is already
+  freed.
 - **Structs that grow.** `AexloLoadOptions` and `AexloParamInfo` start with
-  `struct_size`. Always set it to `sizeof` the struct. Zero all unused
-  fields in `AexloLoadOptions`: an older library accepts a larger struct only
-  if every unknown field is zero, so settings are never ignored silently.
+  `struct_size`. Always set it to `sizeof` the struct. Start
+  `AexloLoadOptions` from a zeroed struct (`= {0}` or `memset`): an older
+  library accepts a larger struct only if every byte it does not know,
+  padding included, is zero, so settings are never ignored silently. A
+  `struct_size` over 1024 is refused.
   For `AexloParamInfo`, aexlo writes only the fields that fit in
   `struct_size`.
 - **Enumerations are integers.** `AexloDepth`, `AexloOrder`,
@@ -138,7 +142,7 @@ Every function follows these rules.
 | `aexlo_param_choice` | Get a popup parameter's choice label (1-based) |
 | `aexlo_get_param` / `aexlo_set_param` | Read or write a parameter value |
 | `aexlo_set_input` | Copy an image into the input layer |
-| `aexlo_set_output_size` | Set the output frame size |
+| `aexlo_set_output_size` | Set the output frame size, up to `AEXLO_MAX_SIZE` (30000) on each side |
 | `aexlo_set_time` | Set the time for the next render |
 | `aexlo_render` | Render a frame along a render path |
 | `aexlo_output_info` | Get the output frame's size and depth |

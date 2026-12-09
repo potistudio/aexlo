@@ -267,6 +267,8 @@ fn a_new_input_and_output_size_carry_into_the_render() {
 		assert_eq!(aexlo_set_input(fx, &input), AEXLO_OK, "{}", last_error());
 		assert_eq!(aexlo_set_output_size(fx, 5, 2), AEXLO_OK);
 		assert_eq!(aexlo_set_output_size(fx, 0, 2), AEXLO_ERR_LAYER);
+		assert_eq!(aexlo_set_output_size(fx, 600_000_000, 1), AEXLO_ERR_LAYER);
+		assert_eq!(aexlo_set_output_size(fx, AEXLO_MAX_SIZE + 1, 2), AEXLO_ERR_LAYER);
 
 		let (mut w, mut h, mut depth) = (0, 0, 0);
 		assert_eq!(aexlo_output_info(fx, &mut w, &mut h, &mut depth), AEXLO_OK);
@@ -346,6 +348,21 @@ fn bad_arguments_fail_with_a_message() {
 			aexlo_load_entry(Some(fake), &half_size, &mut fx),
 			AEXLO_ERR_INVALID_ARGUMENT
 		);
+
+		let huge = AexloLoadOptions {
+			width: 1 << 20,
+			height: 1 << 20,
+			..half_size
+		};
+		assert_eq!(aexlo_load_entry(Some(fake), &huge, &mut fx), AEXLO_ERR_LAYER);
+
+		// A `struct_size` far past the struct is refused before the bytes
+		// past it are read.
+		let mut block = vec![0u8; 4096];
+		block[..4].copy_from_slice(&4096u32.to_ne_bytes());
+		let lying = block.as_ptr().cast::<AexloLoadOptions>();
+		assert_eq!(aexlo_load_entry(Some(fake), lying, &mut fx), AEXLO_ERR_INVALID_ARGUMENT);
+		assert!(fx.is_null());
 
 		let mut count = 0;
 		assert_eq!(aexlo_param_count(ptr::null(), &mut count), AEXLO_ERR_INVALID_ARGUMENT);

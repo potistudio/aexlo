@@ -44,6 +44,10 @@ pub use types::*;
 /// from different releases.
 pub const AEXLO_ABI_VERSION: u32 = 1;
 
+/// The largest width or height `aexlo_load` and `aexlo_set_output_size`
+/// accept: the largest layer and composition After Effects allows.
+pub const AEXLO_MAX_SIZE: u32 = 30000;
+
 /// A loaded plugin instance. Create it with `aexlo_load` or
 /// `aexlo_load_entry`, and free it with `aexlo_free` on the same thread.
 pub struct AexloInstance {
@@ -96,11 +100,14 @@ unsafe fn put<T>(out: *mut T, value: T, what: &str) -> Result<(), Failure> {
 	Ok(())
 }
 
+/// A frame size aexlo can allocate: aexlo aborts the process when a frame
+/// does not fit in memory, so sizes are held to After Effects' limit.
 fn check_size(width: u32, height: u32) -> Result<(), Failure> {
-	if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+	let fits = |n: u32| (1..=AEXLO_MAX_SIZE).contains(&n);
+	if !fits(width) || !fits(height) {
 		return Err(Failure::new(
 			AEXLO_ERR_LAYER,
-			format!("size {width}x{height} is zero or too large"),
+			format!("size {width}x{height} is not within 1x1 to {AEXLO_MAX_SIZE}x{AEXLO_MAX_SIZE}"),
 		));
 	}
 	Ok(())
@@ -120,9 +127,11 @@ unsafe fn finish_load(
 	let opts = unsafe { load_options(opts) }?;
 	let mut loader = loader.keep_loaded(opts.keep_loaded);
 	if let Some((w, h)) = opts.size {
+		check_size(w, h)?;
 		loader = loader.size(w, h);
 	}
 	if let Some((w, h)) = opts.output_size {
+		check_size(w, h)?;
 		loader = loader.output_size(w, h);
 	}
 	let fx = loader.load()?;
@@ -459,7 +468,8 @@ pub unsafe extern "C" fn aexlo_set_param(
 ///
 /// # Safety
 /// `fx` a live instance or NULL; `image` NULL or readable, with `data`
-/// readable for `row_bytes * height` bytes.
+/// readable for `height` rows of `row_bytes` bytes (`width * 4 * bytes per
+/// channel` when `row_bytes` is 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aexlo_set_input(fx: *mut AexloInstance, image: *const AexloImage) -> AexloStatus {
 	guard(|| {
@@ -477,7 +487,7 @@ pub unsafe extern "C" fn aexlo_set_input(fx: *mut AexloInstance, image: *const A
 	})
 }
 
-/// Set the size of the output frame.
+/// Set the size of the output frame, up to `AEXLO_MAX_SIZE` on each side.
 ///
 /// # Safety
 /// `fx` a live instance or NULL.
@@ -568,7 +578,8 @@ pub unsafe extern "C" fn aexlo_output_info(
 ///
 /// # Safety
 /// `fx` a live instance or NULL; `dst` NULL or readable, with `data`
-/// writable for `row_bytes * height` bytes.
+/// writable for `height` rows of `row_bytes` bytes (`width * 4 * bytes per
+/// channel` when `row_bytes` is 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aexlo_read_output(fx: *const AexloInstance, dst: *const AexloImage) -> AexloStatus {
 	guard(|| {
