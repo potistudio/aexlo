@@ -76,6 +76,7 @@ cargo run -p aexlo-cli -- test --manifest fixtures/aexlo.toml
 | `fixtures/` | Existing plugins and verification settings | Inspect the examples' inputs |
 | `crates/aexlo/` | Host implementation and public API | Integrate the host into your application |
 | `crates/aexlo-cli/` | Verification and preview CLI | Repeat runs under consistent conditions |
+| `crates/aexlo-capi/` | C API ([docs/capi.md](capi.md)) | Use aexlo from a language other than Rust |
 | `playground/` | Host API probe and runner | Investigate compatibility and unsupported APIs |
 
 ## Troubleshooting

@@ -1,0 +1,582 @@
+//! The C API of aexlo: load After Effects plugins and render with them from
+//! any language that can call C.
+//!
+//! The header is `include/aexlo.h`, generated from this crate by cbindgen.
+//!
+//! # Rules every function follows
+//!
+//! - Each function that can fail returns an `AexloStatus`. `AEXLO_OK` is
+//!   success; for any other code, `aexlo_last_error` gives the message. The
+//!   message belongs to the calling thread.
+//! - Results come back through pointer arguments.
+//! - Strings in are UTF-8 and NUL-terminated. Strings out are written into a
+//!   buffer the caller owns (see `aexlo_last_error`), so the caller never
+//!   frees memory aexlo allocated.
+//! - An instance belongs to the thread that loaded it. Every call on it from
+//!   another thread, `aexlo_free` included, returns `AEXLO_ERR_WRONG_THREAD`
+//!   and does nothing: plugins keep per-thread state such as GPU contexts and
+//!   window handles.
+//! - A panic inside aexlo returns `AEXLO_ERR_PANIC` instead of unwinding into
+//!   C. A crash inside the plugin cannot be caught: the plugin runs in the
+//!   caller's process.
+//! - Structs that may grow start with `struct_size`.
+
+#![warn(missing_docs, clippy::undocumented_unsafe_blocks)]
+// Tests call the unsafe conversions on buffers they own; their blocks need no proof.
+#![cfg_attr(test, allow(clippy::undocumented_unsafe_blocks))]
+
+mod convert;
+mod status;
+mod types;
+
+use std::ffi::{CStr, c_char};
+use std::path::PathBuf;
+use std::thread::{self, ThreadId};
+
+use aexlo::{Host, Loader, PluginInstance, RenderPath, Time};
+
+use convert::*;
+pub use status::*;
+pub use types::*;
+
+/// The version of the C API this header describes. `aexlo_abi_version`
+/// returns the library's; they differ when the header and the library come
+/// from different releases.
+pub const AEXLO_ABI_VERSION: u32 = 1;
+
+/// A loaded plugin instance. Create it with `aexlo_load` or
+/// `aexlo_load_entry`, and free it with `aexlo_free` on the same thread.
+pub struct AexloInstance {
+	owner: ThreadId,
+	fx: PluginInstance,
+}
+
+impl AexloInstance {
+	fn check_thread(&self) -> Result<(), Failure> {
+		if thread::current().id() == self.owner {
+			Ok(())
+		} else {
+			Err(Failure::new(
+				AEXLO_ERR_WRONG_THREAD,
+				"the instance was used from a thread other than the one that loaded it",
+			))
+		}
+	}
+}
+
+/// # Safety
+/// `fx` must be NULL or an instance from `aexlo_load*` not yet freed, with no
+/// other reference to it alive.
+unsafe fn instance_mut<'a>(fx: *mut AexloInstance) -> Result<&'a mut AexloInstance, Failure> {
+	// SAFETY: the caller's contract.
+	let fx = unsafe { fx.as_mut() }.ok_or_else(|| Failure::invalid("instance is NULL"))?;
+	fx.check_thread()?;
+	Ok(fx)
+}
+
+/// # Safety
+/// `fx` must be NULL or an instance from `aexlo_load*` not yet freed.
+unsafe fn instance<'a>(fx: *const AexloInstance) -> Result<&'a AexloInstance, Failure> {
+	// SAFETY: the caller's contract.
+	let fx = unsafe { fx.as_ref() }.ok_or_else(|| Failure::invalid("instance is NULL"))?;
+	fx.check_thread()?;
+	Ok(fx)
+}
+
+/// Write `value` through `out`, or fail when `out` is NULL.
+///
+/// # Safety
+/// `out` must be NULL or valid for a write.
+unsafe fn put<T>(out: *mut T, value: T, what: &str) -> Result<(), Failure> {
+	if out.is_null() {
+		return Err(Failure::invalid(format!("{what} is NULL")));
+	}
+	// SAFETY: not NULL, and the caller's contract.
+	unsafe { out.write(value) };
+	Ok(())
+}
+
+fn check_size(width: u32, height: u32) -> Result<(), Failure> {
+	if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+		return Err(Failure::new(
+			AEXLO_ERR_LAYER,
+			format!("size {width}x{height} is zero or too large"),
+		));
+	}
+	Ok(())
+}
+
+/// # Safety
+/// `opts` as for `aexlo_load`, and `out` NULL or writable.
+unsafe fn finish_load(
+	loader: Loader,
+	opts: *const AexloLoadOptions,
+	out: *mut *mut AexloInstance,
+) -> Result<(), Failure> {
+	if out.is_null() {
+		return Err(Failure::invalid("out is NULL"));
+	}
+	// SAFETY: the caller's contract.
+	let opts = unsafe { load_options(opts) }?;
+	let mut loader = loader.keep_loaded(opts.keep_loaded);
+	if let Some((w, h)) = opts.size {
+		loader = loader.size(w, h);
+	}
+	if let Some((w, h)) = opts.output_size {
+		loader = loader.output_size(w, h);
+	}
+	let fx = loader.load()?;
+	let handle = Box::into_raw(Box::new(AexloInstance {
+		owner: thread::current().id(),
+		fx,
+	}));
+	// SAFETY: checked not NULL above; the caller's contract.
+	unsafe { out.write(handle) };
+	Ok(())
+}
+
+// --- Library -----------------------------------------------------------------
+
+/// The version of the C API this library implements. Compare it with
+/// `AEXLO_ABI_VERSION` from the header you compiled against.
+#[unsafe(no_mangle)]
+pub extern "C" fn aexlo_abi_version() -> u32 {
+	AEXLO_ABI_VERSION
+}
+
+/// The message for the last call on this thread that did not return
+/// `AEXLO_OK`, or an empty string when none has failed. Successful calls do
+/// not change it.
+///
+/// Every function that returns a string works like this one: it writes the
+/// length in bytes, without the NUL, to `out_len` (when not NULL), and the
+/// string with its NUL into `buf`. Pass `buf` NULL and `cap` 0 to ask for the
+/// length only. A buffer shorter than the length plus one gets the string
+/// cut short and `AEXLO_ERR_BUFFER_TOO_SMALL`.
+///
+/// This function does not change the message, even when it fails.
+///
+/// # Safety
+/// `buf` must be NULL or writable for `cap` bytes, and `out_len` NULL or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_last_error(buf: *mut c_char, cap: usize, out_len: *mut usize) -> AexloStatus {
+	let result = std::panic::catch_unwind(|| {
+		let message = last_error();
+		// SAFETY: the caller's contract.
+		unsafe { write_string(&message, buf, cap, out_len) }
+	});
+	match result {
+		Ok(Ok(())) => AEXLO_OK,
+		Ok(Err(failure)) => failure.status,
+		Err(_) => AEXLO_ERR_PANIC,
+	}
+}
+
+// --- Loading -----------------------------------------------------------------
+
+/// Load the plugin at `path` and run its global, parameter and sequence
+/// setup. `path` is the `.aex` file on Windows and the `.plugin` bundle on
+/// macOS, in UTF-8. `opts` may be NULL for the defaults.
+///
+/// The instance belongs to the calling thread.
+///
+/// # Safety
+/// `path` must be NULL or a NUL-terminated string, `opts` NULL or a readable
+/// `AexloLoadOptions` with a correct `struct_size`, and `out` NULL or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_load(
+	path: *const c_char,
+	opts: *const AexloLoadOptions,
+	out: *mut *mut AexloInstance,
+) -> AexloStatus {
+	guard(|| {
+		if path.is_null() {
+			return Err(Failure::invalid("path is NULL"));
+		}
+		// SAFETY: not NULL, and NUL-terminated by the caller's contract.
+		let path = unsafe { CStr::from_ptr(path) }
+			.to_str()
+			.map_err(|_| Failure::invalid("path is not UTF-8"))?;
+		let loader = Host::get().loader(PathBuf::from(path));
+		// SAFETY: the caller's contract.
+		unsafe { finish_load(loader, opts, out) }
+	})
+}
+
+/// Drive a plugin whose entry point is already in this process, such as one
+/// linked into the program, and run its global, parameter and sequence
+/// setup. `opts` may be NULL for the defaults.
+///
+/// # Safety
+/// `entry` must be an After Effects effect entry point that stays callable
+/// while the instance lives. `opts` and `out` as for `aexlo_load`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_load_entry(
+	entry: AexloEntryPoint,
+	opts: *const AexloLoadOptions,
+	out: *mut *mut AexloInstance,
+) -> AexloStatus {
+	guard(|| {
+		let entry = entry.ok_or_else(|| Failure::invalid("entry is NULL"))?;
+		// SAFETY: `AexloEntryPoint` has the ABI of the SDK entry point, with
+		// its pointers spelled `void *`; the caller vouches for the function.
+		let loader = unsafe { Host::get().entry_loader_raw(entry as usize) };
+		// SAFETY: the caller's contract.
+		unsafe { finish_load(loader, opts, out) }
+	})
+}
+
+/// Free an instance: run its sequence and global setdown and unload the
+/// plugin, unless it was loaded with `keep_loaded`. NULL does nothing.
+///
+/// From a thread other than the one that loaded it, this frees nothing and
+/// returns `AEXLO_ERR_WRONG_THREAD`.
+///
+/// # Safety
+/// `fx` must be NULL or an instance from `aexlo_load*` not yet freed. After
+/// `AEXLO_OK`, it must not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_free(fx: *mut AexloInstance) -> AexloStatus {
+	guard(|| {
+		if fx.is_null() {
+			return Ok(());
+		}
+		// SAFETY: the caller's contract.
+		unsafe { instance(fx) }?;
+		// SAFETY: made by `Box::into_raw` in `finish_load`, used from its
+		// owner thread, and the caller does not use it again.
+		drop(unsafe { Box::from_raw(fx) });
+		Ok(())
+	})
+}
+
+// --- Information -------------------------------------------------------------
+
+/// The text the plugin shows in its About box (`PF_Cmd_ABOUT`). Written as
+/// `aexlo_last_error` describes.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `buf` and `out_len` as for
+/// `aexlo_last_error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_about(
+	fx: *mut AexloInstance,
+	buf: *mut c_char,
+	cap: usize,
+	out_len: *mut usize,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let about = unsafe { instance_mut(fx) }?.fx.about()?;
+		// SAFETY: the caller's contract.
+		unsafe { write_string(&about, buf, cap, out_len) }
+	})
+}
+
+/// The number of parameters, counting the input layer at index 0. The
+/// plugin's own parameters are at `1..count`.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `out` NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_param_count(fx: *const AexloInstance, out: *mut usize) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let count = unsafe { instance(fx) }?.fx.param_count();
+		// SAFETY: the caller's contract.
+		unsafe { put(out, count, "out") }
+	})
+}
+
+fn check_index(fx: &PluginInstance, index: usize) -> Result<(), Failure> {
+	let count = fx.param_count();
+	if index < count {
+		Ok(())
+	} else {
+		Err(Failure::new(
+			AEXLO_ERR_PARAM,
+			format!("parameter index {index} is out of range (count {count})"),
+		))
+	}
+}
+
+/// What the parameter at `index` is. Set `out->struct_size` first.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `out` NULL or a writable `AexloParamInfo`
+/// whose `struct_size` is set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_param_info(
+	fx: *const AexloInstance,
+	index: usize,
+	out: *mut AexloParamInfo,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &unsafe { instance(fx) }?.fx;
+		check_index(fx, index)?;
+		if out.is_null() {
+			return Err(Failure::invalid("out is NULL"));
+		}
+		let range = fx.param_slider_range(index);
+		let info = AexloParamInfo {
+			struct_size: 0,
+			kind: fx.param_kind(index).map_or(AEXLO_PARAM_UNKNOWN, kind_of),
+			flags: fx.param_flags(index).map_or(0, |f| f.bits()),
+			ui_flags: fx.param_ui_flags(index).map_or(0, |f| f.bits()),
+			hidden: fx.param_hidden(index),
+			disabled: fx.param_disabled(index),
+			has_range: range.is_some(),
+			range_min: range.map_or(0.0, |r| r.0),
+			range_max: range.map_or(0.0, |r| r.1),
+			choice_count: fx.param_choices(index).map_or(0, |c| c.len() as u32),
+		};
+		// SAFETY: the caller's contract.
+		unsafe { write_sized(out, &info, "AexloParamInfo") }
+	})
+}
+
+/// The name of the parameter at `index`. Written as `aexlo_last_error`
+/// describes.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `buf` and `out_len` as for
+/// `aexlo_last_error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_param_name(
+	fx: *const AexloInstance,
+	index: usize,
+	buf: *mut c_char,
+	cap: usize,
+	out_len: *mut usize,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &unsafe { instance(fx) }?.fx;
+		check_index(fx, index)?;
+		let name = fx.param_name(index).unwrap_or_default();
+		// SAFETY: the caller's contract.
+		unsafe { write_string(&name, buf, cap, out_len) }
+	})
+}
+
+/// The label of choice `choice` of the popup parameter at `index`. `choice`
+/// is 1-based, like the popup value: `1..=choice_count` from
+/// `aexlo_param_info`. Written as `aexlo_last_error` describes.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `buf` and `out_len` as for
+/// `aexlo_last_error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_param_choice(
+	fx: *const AexloInstance,
+	index: usize,
+	choice: u32,
+	buf: *mut c_char,
+	cap: usize,
+	out_len: *mut usize,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &unsafe { instance(fx) }?.fx;
+		check_index(fx, index)?;
+		let choices = fx
+			.param_choices(index)
+			.ok_or_else(|| Failure::new(AEXLO_ERR_PARAM, format!("parameter {index} has no choices")))?;
+		let label = (choice as usize)
+			.checked_sub(1)
+			.and_then(|i| choices.get(i))
+			.ok_or_else(|| {
+				Failure::new(
+					AEXLO_ERR_PARAM,
+					format!("choice {choice} is not in 1..={}", choices.len()),
+				)
+			})?;
+		// SAFETY: the caller's contract.
+		unsafe { write_string(label, buf, cap, out_len) }
+	})
+}
+
+// --- Parameters --------------------------------------------------------------
+
+/// The value of the parameter at `index`. Fails with `AEXLO_ERR_PARAM` for
+/// kinds that carry no value, such as layers, groups and buttons.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `out` NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_get_param(
+	fx: *const AexloInstance,
+	index: usize,
+	out: *mut AexloParamValue,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &unsafe { instance(fx) }?.fx;
+		check_index(fx, index)?;
+		let value = fx
+			.get_param(index)
+			.ok_or_else(|| Failure::new(AEXLO_ERR_PARAM, format!("parameter {index} has no value")))?;
+		let value = value_to_c(&value).ok_or_else(|| {
+			Failure::new(
+				AEXLO_ERR_PARAM,
+				format!("parameter {index} holds a kind of value this C API cannot carry"),
+			)
+		})?;
+		// SAFETY: the caller's contract.
+		unsafe { put(out, value, "out") }
+	})
+}
+
+/// Set the parameter at `index`. `value->kind` must be the parameter's kind.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `value` NULL or readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_set_param(
+	fx: *mut AexloInstance,
+	index: usize,
+	value: *const AexloParamValue,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		// SAFETY: the caller's contract; `AexloParamValue` is an integer and a
+		// union, valid for any bits.
+		let value = unsafe { value.as_ref() }.ok_or_else(|| Failure::invalid("value is NULL"))?;
+		fx.set_param(index, value_from_c(value)?)?;
+		Ok(())
+	})
+}
+
+// --- Rendering ---------------------------------------------------------------
+
+/// Set the input layer to a copy of `image`. Its depth becomes the depth of
+/// the render. The output size does not follow; set it with
+/// `aexlo_set_output_size`.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `image` NULL or readable, with `data`
+/// readable for `row_bytes * height` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_set_input(fx: *mut AexloInstance, image: *const AexloImage) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		// SAFETY: the caller's contract; every field is an integer or pointer.
+		let image = unsafe { image.as_ref() }.ok_or_else(|| Failure::invalid("image is NULL"))?;
+		// SAFETY: the caller's contract.
+		match unsafe { image_to_layer(image) }? {
+			aexlo::AnyLayer::U8(layer) => fx.set_input_layer(layer),
+			aexlo::AnyLayer::U16(layer) => fx.set_input_layer(layer),
+			aexlo::AnyLayer::F32(layer) => fx.set_input_layer(layer),
+		}
+		Ok(())
+	})
+}
+
+/// Set the size of the output frame.
+///
+/// # Safety
+/// `fx` a live instance or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_set_output_size(fx: *mut AexloInstance, width: u32, height: u32) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		check_size(width, height)?;
+		fx.set_render_size(width, height);
+		Ok(())
+	})
+}
+
+/// Set the time the next render is at.
+///
+/// # Safety
+/// `fx` a live instance or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_set_time(fx: *mut AexloInstance, time: AexloTime) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		let time = Time::new(time.value, time.step, time.scale)
+			.ok_or_else(|| Failure::invalid("time step and scale must be positive"))?;
+		fx.set_time(time);
+		Ok(())
+	})
+}
+
+/// Render a frame along `path`, one of `AEXLO_RENDER_*`.
+///
+/// # Safety
+/// `fx` a live instance or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_render(fx: *mut AexloInstance, path: AexloRenderPath) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &mut unsafe { instance_mut(fx) }?.fx;
+		match path {
+			AEXLO_RENDER_AUTO => fx.render_frame()?,
+			AEXLO_RENDER_LEGACY => fx.render_with(RenderPath::Legacy)?,
+			AEXLO_RENDER_SMART => fx.render_with(RenderPath::Smart)?,
+			AEXLO_RENDER_GPU => fx.render_with(RenderPath::Gpu)?,
+			other => {
+				return Err(Failure::invalid(format!(
+					"render path {other} is not one of AEXLO_RENDER_*"
+				)));
+			}
+		}
+		Ok(())
+	})
+}
+
+/// The size and depth of the output frame. Any of the pointers may be NULL.
+///
+/// # Safety
+/// `fx` a live instance or NULL; each pointer NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_output_info(
+	fx: *const AexloInstance,
+	width: *mut u32,
+	height: *mut u32,
+	depth: *mut AexloDepth,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &unsafe { instance(fx) }?.fx;
+		let (w, h) = fx.output_size();
+		// SAFETY: each is NULL or writable, by the caller's contract.
+		unsafe {
+			if let Some(width) = width.as_mut() {
+				*width = w;
+			}
+			if let Some(height) = height.as_mut() {
+				*height = h;
+			}
+			if let Some(depth) = depth.as_mut() {
+				*depth = depth_of(fx.output_depth());
+			}
+		}
+		Ok(())
+	})
+}
+
+/// Copy the output frame into `dst`, converting to `dst->depth` and
+/// `dst->order`. `dst` must have the output's width and height.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `dst` NULL or readable, with `data`
+/// writable for `row_bytes * height` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_read_output(fx: *const AexloInstance, dst: *const AexloImage) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = &unsafe { instance(fx) }?.fx;
+		// SAFETY: the caller's contract; every field is an integer or pointer.
+		let dst = unsafe { dst.as_ref() }.ok_or_else(|| Failure::invalid("dst is NULL"))?;
+		// SAFETY: the caller's contract.
+		unsafe { layer_to_image(fx.output(), dst) }
+	})
+}
