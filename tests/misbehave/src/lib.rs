@@ -16,6 +16,11 @@
 //! `FreeLibrary` and fail in its process-exit detach, as effects with
 //! background threads do.
 //!
+//! `AEXLO_TEST_THREAD_AFTER_SETDOWN` makes `PF_Cmd_GLOBAL_SETUP` start a
+//! thread that keeps running code in this library after
+//! `PF_Cmd_GLOBAL_SETDOWN` and holds no reference to it, as a Rust effect's
+//! rayon pool does. The process crashes if the library is unloaded.
+//!
 //! Renders through `PF_Cmd_RENDER` and the smart pre-render/render pair, at
 //! 8 and 16 bpc. On the smart path it checks its parameters out and in
 //! with `PF_CHECKOUT_PARAM`, as After Effects requires there.
@@ -378,6 +383,19 @@ unsafe fn smart_render(in_data: *mut PF_InData, extra: *mut PF_SmartRenderExtra)
 	err
 }
 
+/// Start one thread per load of this library that wakes every millisecond
+/// and never ends.
+fn start_lingering_thread() {
+	static STARTED: std::sync::Once = std::sync::Once::new();
+	STARTED.call_once(|| {
+		std::thread::spawn(|| {
+			loop {
+				std::thread::sleep(std::time::Duration::from_millis(1));
+			}
+		});
+	});
+}
+
 #[cfg(windows)]
 mod exit_detach {
 	use std::ffi::c_void;
@@ -460,6 +478,9 @@ pub unsafe extern "C" fn EffectMain(
 			#[cfg(windows)]
 			if std::env::var_os("AEXLO_TEST_PIN_AT_EXIT").is_some() {
 				exit_detach::pin();
+			}
+			if std::env::var_os("AEXLO_TEST_THREAD_AFTER_SETDOWN").is_some() {
+				start_lingering_thread();
 			}
 			let out = unsafe { &mut *out_data };
 			out.my_version = 1 << 19;

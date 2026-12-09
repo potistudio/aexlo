@@ -8,9 +8,19 @@ use common::*;
 
 /// `aexlo compat --json` over `plugin`: the exit code and the report.
 fn compat_json(plugin: &std::path::Path, extra: &[&str]) -> (i32, serde_json::Value) {
+	compat_json_env(plugin, extra, &[])
+}
+
+/// [`compat_json`] with `env` set for `aexlo` and its workers.
+fn compat_json_env(plugin: &std::path::Path, extra: &[&str], env: &[(&str, &str)]) -> (i32, serde_json::Value) {
 	let mut args = vec!["compat", plugin.to_str().unwrap(), "--json", "--timeout", "2"];
 	args.extend_from_slice(extra);
-	let out = aexlo(&args, &workspace());
+	let out = std::process::Command::new(env!("CARGO_BIN_EXE_aexlo"))
+		.args(&args)
+		.envs(env.iter().copied())
+		.current_dir(workspace())
+		.output()
+		.expect("spawning aexlo");
 	let stdout = String::from_utf8_lossy(&out.stdout);
 	let report = serde_json::from_str(&stdout).unwrap_or_else(|e| {
 		panic!(
@@ -113,4 +123,28 @@ fn a_scenario_worse_than_the_baseline_exits_1() {
 	assert_eq!(worse["id"], "param:#1 Mode=Crash");
 	assert_eq!(worse["was"], "ok");
 	assert_eq!(worse["now"], "crash");
+}
+
+/// One worker runs every scenario, each on a new instance: the three
+/// `render:legacy@*` scenarios fit in one worker's batch (`PER_WORKER` in
+/// `compat/mod.rs`). A thread the plugin leaves running after
+/// `PF_Cmd_GLOBAL_SETDOWN` must still find the plugin's code loaded when the
+/// next scenario starts.
+#[test]
+fn a_plugin_thread_that_outlives_setdown_does_not_crash_later_scenarios() {
+	let plugin = misbehave_artifact();
+	let (code, report) = compat_json_env(
+		&plugin,
+		&["--only", "render:legacy", "--jobs", "1"],
+		&[("AEXLO_TEST_THREAD_AFTER_SETDOWN", "1")],
+	);
+	assert_eq!(code, 0, "{report:#}");
+	let scenarios = report["plugins"][0]["scenarios"].as_array().unwrap();
+	assert_eq!(scenarios.len(), 3, "{report:#}");
+	for scenario in scenarios {
+		assert!(
+			scenario["status"] == "ok" || scenario["status"] == "n/a",
+			"{scenario:#}"
+		);
+	}
 }

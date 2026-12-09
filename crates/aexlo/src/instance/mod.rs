@@ -199,6 +199,9 @@ pub struct PluginInstance {
 	/// Identifies AEGP registrations whose callbacks must not outlive this DLL.
 	aegp_owner: u64,
 	raw_library: Option<Library>,
+	/// Set by [`crate::Loader::keep_loaded`]: dropping the instance leaves
+	/// `raw_library` loaded until the process ends.
+	keep_loaded: bool,
 	entry_point: Option<PluginEntryPoint>,
 	entry_point_name: Option<String>,
 	installed_metadata: Option<crate::suites::effect::EffectMetadata>,

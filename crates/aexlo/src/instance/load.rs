@@ -190,6 +190,7 @@ pub struct Loader {
 	size: Option<(u32, u32)>,
 	input: Option<AnyLayer>,
 	output_size: Option<(u32, u32)>,
+	keep_loaded: bool,
 }
 
 impl Loader {
@@ -201,7 +202,25 @@ impl Loader {
 			size: None,
 			input: None,
 			output_size: None,
+			keep_loaded: false,
 		}
+	}
+
+	/// Keep the plugin's binary loaded after the instance is dropped, until
+	/// the process ends, as After Effects does.
+	///
+	/// By default, dropping the instance unloads the binary after
+	/// `PF_Cmd_GLOBAL_SETDOWN`. A plugin whose threads outlive the setdown,
+	/// such as a Rust plugin's rayon pool, then crashes the process when one
+	/// of those threads runs again. With `keep_loaded`, later loads of the
+	/// same binary in this process reuse the loaded module, so a rebuilt
+	/// binary is not picked up; on Windows the file also stays locked.
+	///
+	/// Has no effect on [`Host::entry_loader`], whose entry point is already
+	/// resident.
+	pub fn keep_loaded(mut self, keep: bool) -> Self {
+		self.keep_loaded = keep;
+		self
 	}
 
 	/// Turn strict mode on from the very first command, so what the plugin
@@ -287,6 +306,7 @@ impl Loader {
 			instance.set_render_size(width, height);
 		}
 		instance.set_strict(self.strict);
+		instance.keep_loaded = self.keep_loaded;
 		if let Some((observer, level)) = self.observer {
 			instance.set_observer(Some(observer), level);
 		}
@@ -319,9 +339,17 @@ impl Drop for PluginInstance {
 	/// state it allocated is released.
 	///
 	/// Failures are only logged, because panicking in `drop` would abort the
-	/// process and the plugin is about to be unloaded anyway.
+	/// process. The binary is then unloaded, unless the instance was loaded
+	/// with [`Loader::keep_loaded`].
 	fn drop(&mut self) {
 		self.teardown();
+		if self.keep_loaded
+			&& let Some(library) = self.raw_library.take()
+		{
+			// The module's reference count is never decremented, so the
+			// binary stays mapped for threads the plugin left running.
+			std::mem::forget(library);
+		}
 	}
 }
 
@@ -356,6 +384,7 @@ impl PluginInstance {
 				source_item_token: Box::new(0),
 				aegp_owner: crate::suites::register::new_owner(),
 				raw_library: None,
+				keep_loaded: false,
 				entry_point: None,
 				entry_point_name: None,
 				installed_metadata: None,
