@@ -176,10 +176,10 @@ always changes `sizeof`. A test in `src/types.rs` checks this. Increment
   required, run plugins in a separate process as the `aexlo` CLI does, or
   use [`aexlo-bridge`](wine.md#4-from-a-linux-program).
 - Before allocating a frame, aexlo asks the allocator whether it can provide
-  the memory, and returns `AEXLO_ERR_LAYER` when it cannot. This is not a
-  guarantee: if memory runs out later (for example, because the plugin or
-  another thread used it), the process aborts as any Rust program does. On
-  Linux and macOS, which overcommit memory by default, the allocator rarely
-  refuses, so the system ends the process instead.
+  the memory and returns `AEXLO_ERR_LAYER` when it cannot. This is not a
+  guarantee. If memory runs out later, for example because the plugin or
+  another thread used it, the process aborts as any Rust program does.
+  Because Linux and macOS overcommit memory by default, the allocator rarely
+  refuses there, and the system ends the process instead.
 - Host services (`AppHost`), observers, keyframes, layer parameters, masks,
   text layers, and projects are not exposed in the C API yet.
