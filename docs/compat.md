@@ -13,7 +13,9 @@ plugin asked for that aexlo does not do:
 - calls that aexlo serves, but not with the arguments given (`declined`).
 
 Each scenario runs in a worker process, on a fresh instance. A plugin that
-crashes or hangs costs that one scenario, not the run.
+crashes or hangs costs that one scenario, not the run. As in After Effects, a
+worker keeps the plugin's binary loaded until it exits, so a thread the
+plugin leaves running after one scenario does not crash the next.
 
 ```bash
 aexlo compat fixtures/plugins/macos                  # every plugin in a directory

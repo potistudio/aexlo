@@ -63,6 +63,11 @@ plugin renders or returns.
 
 ### Added
 
+- `Loader::keep_loaded` keeps the plugin's binary loaded after the instance
+  is dropped, until the process ends, as After Effects does. A plugin whose
+  threads outlive `PF_Cmd_GLOBAL_SETDOWN`, such as a Rust plugin's rayon
+  pool, otherwise crashes the process once its binary is unloaded. It is off
+  by default: a binary kept loaded is not reloaded from disk.
 - Masks that move over time: `PluginInstance::set_mask_tracks` takes a
   `Track<MaskPath>` per mask, keyed in layer time, and `mask_tracks` gives
   them back; `mask_paths` is the masks at the current time. `PF_CheckoutPath`
@@ -163,6 +168,14 @@ plugin renders or returns.
 
 ### Fixed
 
+- `aexlo compat`, `aexlo test` and the other worker commands keep each
+  plugin loaded for the worker's lifetime. A worker reused for several
+  scenarios unloaded the plugin after each one, so a plugin whose threads
+  outlive `PF_Cmd_GLOBAL_SETDOWN` (Rust plugins that use rayon) crashed a
+  later scenario at random, with no command named. When a worker has died
+  since its last response, the next request goes to a new worker instead of
+  ending the run with exit 3 (`writing to the worker: The pipe is being
+  closed.`).
 - `iterate_generic` and `AEGP_IterateGeneric` run the callback once per
   thread, matching `AEGP_GetNumThreads`, when a plugin passes
   `PF_Iterations_ONCE_PER_PROCESSOR` (-1). Before, the negative count skipped

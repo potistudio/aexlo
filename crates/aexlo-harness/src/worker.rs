@@ -260,6 +260,11 @@ fn suppress_crash_dialogs() {
 }
 
 /// Run the worker loop until stdin closes or a `shutdown` arrives.
+///
+/// Every request loads a fresh instance, and each one is loaded with
+/// [`aexlo::Loader::keep_loaded`]: the plugin's binary stays loaded until the
+/// worker exits, as in After Effects, so threads the plugin leaves running
+/// after `PF_Cmd_GLOBAL_SETDOWN` never run unmapped code.
 pub fn serve() -> Result<()> {
 	#[cfg(windows)]
 	suppress_crash_dialogs();
@@ -347,6 +352,7 @@ pub fn serve() -> Result<()> {
 				let recorder = Arc::new(Recorder::new(None));
 				let loader = aexlo::Host::get()
 					.loader(&path)
+					.keep_loaded(true)
 					.observer(recorder.clone(), aexlo::ObserveLevel::Commands);
 				let loaded = match variant.as_deref().map(initial_input).transpose() {
 					Ok(Some((input, (width, height)))) => Ok(loader.input(input).output_size(width, height).load()),
@@ -452,6 +458,7 @@ fn run_request(
 	let setup = Arc::new(Recorder::new(None));
 	let fx = match aexlo::Host::get()
 		.loader(artifact)
+		.keep_loaded(true)
 		.strict(strict_of(&options.strict))
 		.input(input)
 		.output_size(output_size.0, output_size.1)
@@ -676,6 +683,10 @@ impl Live {
 	}
 }
 
+/// How many times a request goes to a new worker after the live one is
+/// found dead on writing.
+const RESEND_ATTEMPTS: usize = 1;
+
 /// How a request ended, from the client's point of view.
 enum Waited {
 	Response(Box<Response>),
@@ -827,30 +838,55 @@ impl WorkerClient {
 		(honored, self.live.take().map(Live::kill).unwrap_or_default())
 	}
 
+	/// Write `request` to the live worker. When the write fails, the worker
+	/// has exited since its last response (a plugin thread can crash after
+	/// the request it served). The worker is then reaped and dropped, and
+	/// the error names how it exited; the request never reached it, so the
+	/// caller may send it to a new worker.
+	fn send(&mut self, request: &Request) -> std::result::Result<(), String> {
+		let Some(live) = self.live.as_mut() else {
+			return Err("no worker".into());
+		};
+		let Err(e) = live.send(request) else {
+			return Ok(());
+		};
+		let Some(mut live) = self.live.take() else {
+			return Err(e.message);
+		};
+		// A write can fail on a worker that has not exited yet; ending it
+		// keeps `reap` from waiting for ever.
+		let _ = live.child.kill();
+		let (description, _) = live.reap();
+		Err(format!("{} (worker {description})", e.message))
+	}
+
 	fn ensure_loaded(
 		&mut self,
 		artifact: &Path,
 		variant: Option<&Variant>,
 	) -> std::result::Result<(PluginInfo, Trace), RunFailure> {
-		if self.live.is_none() {
-			self.live = Some(Live::spawn(&self.command).map_err(|e| RunFailure::Harness { message: e.message })?);
-		}
-		if let Some((loaded, info, trace)) = self.live.as_ref().and_then(|l| l.loaded.as_ref())
-			&& loaded == artifact
-		{
-			return Ok((info.clone(), trace.clone()));
-		}
-		let id = self.id();
-		let send = self.live.as_mut().map(|l| {
-			l.send(&Request::Load {
+		let mut attempt = 0;
+		let id = loop {
+			if self.live.is_none() {
+				self.live = Some(Live::spawn(&self.command).map_err(|e| RunFailure::Harness { message: e.message })?);
+			}
+			if let Some((loaded, info, trace)) = self.live.as_ref().and_then(|l| l.loaded.as_ref())
+				&& loaded == artifact
+			{
+				return Ok((info.clone(), trace.clone()));
+			}
+			let id = self.id();
+			let request = Request::Load {
 				id,
 				artifact: artifact.to_path_buf(),
 				variant: variant.map(|v| Box::new(v.clone())),
-			})
-		});
-		if let Some(Err(e)) = send {
-			return Err(RunFailure::Harness { message: e.message });
-		}
+			};
+			match self.send(&request) {
+				Ok(()) => break id,
+				Err(_) if attempt < RESEND_ATTEMPTS => attempt += 1,
+				Err(message) => return Err(RunFailure::Harness { message }),
+			}
+		};
 		let mut trace = Trace::default();
 		match self.wait(id, LOAD_TIMEOUT, &mut trace) {
 			Waited::Response(response) if response.ok => {
@@ -922,19 +958,23 @@ impl Executor for WorkerClient {
 		let artifact = (self.artifacts)(&variant.plugin).ok_or_else(|| RunFailure::Harness {
 			message: format!("no artifact for plugin {}", variant.plugin.label()),
 		})?;
-		self.ensure_loaded(&artifact, Some(variant))?;
-
-		let id = self.id();
-		let frame_out = self.temp.join(format!("{id}.raw"));
-		let request = Request::Run {
-			id,
-			variant: Box::new(variant.clone()),
-			frame_out,
-			options: options.clone(),
+		let mut attempt = 0;
+		let id = loop {
+			// A new worker after a failed write has to load the plugin first.
+			self.ensure_loaded(&artifact, Some(variant))?;
+			let id = self.id();
+			let request = Request::Run {
+				id,
+				variant: Box::new(variant.clone()),
+				frame_out: self.temp.join(format!("{id}.raw")),
+				options: options.clone(),
+			};
+			match self.send(&request) {
+				Ok(()) => break id,
+				Err(_) if attempt < RESEND_ATTEMPTS => attempt += 1,
+				Err(message) => return Err(RunFailure::Harness { message }),
+			}
 		};
-		if let Some(Err(e)) = self.live.as_mut().map(|l| l.send(&request)) {
-			return Err(RunFailure::Harness { message: e.message });
-		}
 
 		let renders = match options.bench {
 			Some(spec) => spec.samples + spec.warmup,
@@ -1058,5 +1098,43 @@ mod tests {
 			RunFailure::Harness { message } => assert!(message.contains("before it was ready"), "{message}"),
 			other => panic!("expected a harness error, got {other:?}"),
 		}
+	}
+
+	/// The first worker answers the load, then stops reading, so the run
+	/// request cannot be written to it. The run goes to a second worker.
+	#[test]
+	fn a_request_that_cannot_be_written_goes_to_a_new_worker() {
+		let starts = std::env::temp_dir().join(format!("aexlo-worker-starts-{}", std::process::id()));
+		let _ = std::fs::remove_file(&starts);
+		let script = r#"
+			n=$(cat "$1" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$1"
+			echo '{"id":0,"event":"ready"}'
+			read -r request; echo '{"id":0,"ok":true}'
+			if [ "$n" = 1 ]; then exec 0<&-; exec sleep 30; fi
+			read -r request; echo '{"id":0,"ok":true}'
+			read -r request
+		"#;
+		let command = WorkerCommand::new(
+			"/bin/sh",
+			[
+				OsString::from("-c"),
+				OsString::from(script),
+				OsString::from("sh"),
+				starts.clone().into_os_string(),
+			],
+		);
+		let plugin = PluginRef {
+			source: PluginSource::Artifact("/fake".into()),
+			entry: "EffectMain".into(),
+		};
+		let artifacts: ArtifactMap = Arc::new(|_| Some(PathBuf::from("/fake")));
+		let mut client = WorkerClient::new(command, artifacts).unwrap();
+		client.load(&plugin).unwrap();
+		let result = client.run(&Variant::standalone("v", plugin), &RunOptions::default());
+		drop(client);
+		let started = std::fs::read_to_string(&starts).unwrap();
+		let _ = std::fs::remove_file(&starts);
+		assert!(result.is_ok(), "{:?}", result.err());
+		assert_eq!(started.trim(), "2");
 	}
 }
