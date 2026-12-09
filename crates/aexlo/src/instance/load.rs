@@ -339,7 +339,8 @@ impl Drop for PluginInstance {
 	/// state it allocated is released.
 	///
 	/// Failures are only logged, because panicking in `drop` would abort the
-	/// process and the plugin is about to be unloaded anyway.
+	/// process. The binary is then unloaded, unless the instance was loaded
+	/// with [`Loader::keep_loaded`].
 	fn drop(&mut self) {
 		self.teardown();
 		if self.keep_loaded

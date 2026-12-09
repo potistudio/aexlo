@@ -125,20 +125,22 @@ fn a_scenario_worse_than_the_baseline_exits_1() {
 	assert_eq!(worse["now"], "crash");
 }
 
-/// One worker runs every scenario, each on a new instance. A thread the
-/// plugin leaves running after `PF_Cmd_GLOBAL_SETDOWN` must still find the
-/// plugin's code loaded when the next scenario starts.
+/// One worker runs every scenario, each on a new instance: the three
+/// `render:legacy@*` scenarios fit in one worker's batch (`PER_WORKER` in
+/// `compat/mod.rs`). A thread the plugin leaves running after
+/// `PF_Cmd_GLOBAL_SETDOWN` must still find the plugin's code loaded when the
+/// next scenario starts.
 #[test]
 fn a_plugin_thread_that_outlives_setdown_does_not_crash_later_scenarios() {
 	let plugin = misbehave_artifact();
 	let (code, report) = compat_json_env(
 		&plugin,
-		&["--only", "render:", "--jobs", "1"],
+		&["--only", "render:legacy", "--jobs", "1"],
 		&[("AEXLO_TEST_THREAD_AFTER_SETDOWN", "1")],
 	);
 	assert_eq!(code, 0, "{report:#}");
 	let scenarios = report["plugins"][0]["scenarios"].as_array().unwrap();
-	assert!(scenarios.len() > 1, "{report:#}");
+	assert_eq!(scenarios.len(), 3, "{report:#}");
 	for scenario in scenarios {
 		assert!(
 			scenario["status"] == "ok" || scenario["status"] == "n/a",

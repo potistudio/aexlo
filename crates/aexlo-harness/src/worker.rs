@@ -742,6 +742,9 @@ pub struct WorkerClient {
 	artifacts: ArtifactMap,
 	next_id: u64,
 	temp: PathBuf,
+	/// How each worker that exited after its last response ended, and its
+	/// logs. They go at the start of the logs of the next result.
+	replaced: String,
 }
 
 impl WorkerClient {
@@ -761,6 +764,7 @@ impl WorkerClient {
 			artifacts,
 			next_id: 0,
 			temp,
+			replaced: String::new(),
 		})
 	}
 
@@ -856,8 +860,32 @@ impl WorkerClient {
 		// A write can fail on a worker that has not exited yet; ending it
 		// keeps `reap` from waiting for ever.
 		let _ = live.child.kill();
-		let (description, _) = live.reap();
+		let (description, logs) = live.reap();
+		self.replaced.push_str(&format!(
+			"aexlo: worker {description} after its last response and was replaced\n"
+		));
+		self.replaced.push_str(&logs);
 		Err(format!("{} (worker {description})", e.message))
+	}
+
+	/// Put the notes and logs of the workers replaced since the last result
+	/// at the start of the result's logs.
+	fn with_replaced<T>(
+		&mut self,
+		mut result: std::result::Result<T, RunFailure>,
+		logs: impl FnOnce(&mut T) -> &mut String,
+	) -> std::result::Result<T, RunFailure> {
+		if self.replaced.is_empty() {
+			return result;
+		}
+		let target = match &mut result {
+			Ok(value) => Some(logs(value)),
+			Err(failure) => failure.trace_mut().map(|trace| &mut trace.logs),
+		};
+		if let Some(target) = target {
+			target.insert_str(0, &std::mem::take(&mut self.replaced));
+		}
+		result
 	}
 
 	fn ensure_loaded(
@@ -927,7 +955,8 @@ impl WorkerClient {
 		let artifact = (self.artifacts)(plugin).ok_or_else(|| RunFailure::Harness {
 			message: format!("no artifact for plugin {}", plugin.label()),
 		})?;
-		self.ensure_loaded(&artifact, None)
+		let result = self.ensure_loaded(&artifact, None);
+		self.with_replaced(result, |(_, trace)| &mut trace.logs)
 	}
 }
 
@@ -975,7 +1004,19 @@ impl Executor for WorkerClient {
 				Err(message) => return Err(RunFailure::Harness { message }),
 			}
 		};
+		let result = self.collect_run(id, variant, options);
+		self.with_replaced(result, |output| &mut output.trace.logs)
+	}
+}
 
+impl WorkerClient {
+	/// Wait for the result of run request `id`.
+	fn collect_run(
+		&mut self,
+		id: u64,
+		variant: &Variant,
+		options: &RunOptions,
+	) -> std::result::Result<RunOutput, RunFailure> {
 		let renders = match options.bench {
 			Some(spec) => spec.samples + spec.warmup,
 			None => options.renders,
@@ -1100,7 +1141,7 @@ mod tests {
 		}
 	}
 
-	/// The first worker answers the load, then stops reading, so the run
+	/// The first worker stops reading before it answers the load, so the run
 	/// request cannot be written to it. The run goes to a second worker.
 	#[test]
 	fn a_request_that_cannot_be_written_goes_to_a_new_worker() {
@@ -1109,8 +1150,9 @@ mod tests {
 		let script = r#"
 			n=$(cat "$1" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$1"
 			echo '{"id":0,"event":"ready"}'
-			read -r request; echo '{"id":0,"ok":true}'
-			if [ "$n" = 1 ]; then exec 0<&-; exec sleep 30; fi
+			read -r request
+			if [ "$n" = 1 ]; then exec 0<&-; echo '{"id":0,"ok":true}'; exec sleep 30; fi
+			echo '{"id":0,"ok":true}'
 			read -r request; echo '{"id":0,"ok":true}'
 			read -r request
 		"#;
@@ -1134,7 +1176,12 @@ mod tests {
 		drop(client);
 		let started = std::fs::read_to_string(&starts).unwrap();
 		let _ = std::fs::remove_file(&starts);
-		assert!(result.is_ok(), "{:?}", result.err());
+		let output = result.unwrap_or_else(|failure| panic!("{failure:?}"));
 		assert_eq!(started.trim(), "2");
+		assert!(
+			output.trace.logs.contains("after its last response and was replaced"),
+			"{:?}",
+			output.trace.logs
+		);
 	}
 }
