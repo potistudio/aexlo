@@ -2,8 +2,8 @@
 
 English | [日本語](capi.ja.md)
 
-`crates/aexlo-capi` builds aexlo as a C library, so a program in any
-language with a C FFI can load After Effects plugins and render with them.
+`crates/aexlo-capi` builds aexlo as a C library. Programs in any language
+with a C FFI can use it to load After Effects plugins and render frames.
 The header is [`crates/aexlo-capi/include/aexlo.h`](../crates/aexlo-capi/include/aexlo.h).
 
 - [1. Build](#1-build)
@@ -19,22 +19,25 @@ The header is [`crates/aexlo-capi/include/aexlo.h`](../crates/aexlo-capi/include
 cargo build -p aexlo-capi --release
 ```
 
-`target/release` then holds:
+`target/release` contains these files:
 
 | Platform | Shared library | Import library | Static library |
 | --- | --- | --- | --- |
 | Windows | `aexlo_capi.dll` | `aexlo_capi.dll.lib` | `aexlo_capi.lib` |
 | macOS | `libaexlo_capi.dylib` | | `libaexlo_capi.a` |
 
-A program that links the static library also needs the system libraries
-Rust's standard library uses; `cargo rustc -p aexlo-capi --crate-type staticlib -- --print native-static-libs`
-lists them.
+When linking the static library, also link the system libraries required by
+Rust's standard library. You can list them with:
+
+```sh
+cargo rustc -p aexlo-capi --crate-type staticlib -- --print native-static-libs
+```
 
 ## 2. Example
 
 [`crates/aexlo-capi/examples/render.c`](../crates/aexlo-capi/examples/render.c)
-loads a plugin, lists its parameters, renders a frame and saves it as a PPM
-image. On Windows:
+loads a plugin, lists its parameters, renders a frame, and saves the result
+as a PPM image. On Windows, build and run it like this:
 
 ```sh
 cargo build -p aexlo-capi
@@ -44,7 +47,7 @@ cp target/debug/aexlo_capi.dll .
 ./render.exe fixtures/plugins/windows/FillColor.aex out.ppm
 ```
 
-The core of it:
+The main flow looks like this:
 
 ```c
 AexloLoadOptions opts = {0};
@@ -75,16 +78,19 @@ aexlo_free(fx);
 
 Every function follows these rules.
 
-- **Status codes.** A function that can fail returns an `AexloStatus`.
-  `AEXLO_OK` is success. For any other code, `aexlo_last_error` gives the
-  message. Each thread has its own message, and a successful call does not
-  clear it.
-- **Results through pointers.** Values come back through pointer arguments.
-- **Strings.** Strings passed in are UTF-8 and NUL-terminated. A function
-  that returns a string writes it into a buffer the caller owns, so the
-  caller never frees memory aexlo allocated. Pass `buf` NULL and `cap` 0 to
-  ask for the length first; a buffer that is too short gets the string cut
-  short and `AEXLO_ERR_BUFFER_TOO_SMALL`.
+- **Status codes.** Every function that can fail returns an `AexloStatus`.
+  `AEXLO_OK` indicates success. On any other status, `aexlo_last_error`
+  returns the error message. Error messages are stored per thread and are
+  not cleared by later successful calls.
+- **Results through pointers.** Functions write output values through
+  pointer arguments.
+- **Strings.** Input strings must be UTF-8 and NUL-terminated. Functions
+  that return a string write it into a caller-provided buffer, so you never
+  free memory allocated by aexlo. Pass `NULL` for `buf` and `0` for `cap`
+  to query the byte length (excluding NUL) in `out_len` first. If the
+  buffer is too small, aexlo truncates the string at a UTF-8 boundary,
+  writes the full length to `out_len`, and returns
+  `AEXLO_ERR_BUFFER_TOO_SMALL`.
 
   ```c
   size_t len = 0;
@@ -94,69 +100,75 @@ Every function follows these rules.
   ```
 
 - **One thread per instance.** An instance belongs to the thread that loaded
-  it. A call from another thread, `aexlo_free` included, returns
-  `AEXLO_ERR_WRONG_THREAD` and does nothing. Plugins keep per-thread state,
-  such as GPU contexts and window handles, so After Effects drives each
-  instance from one thread at a time. Separate instances may run on
+  it. Any call from another thread, including `aexlo_free`, does nothing and
+  returns `AEXLO_ERR_WRONG_THREAD`. Because plugins keep per-thread state
+  such as GPU contexts and window handles, After Effects drives each
+  instance from a single thread at a time. Separate instances can run on
   separate threads.
-- **No unwinding into C.** A panic inside aexlo returns `AEXLO_ERR_PANIC`.
-  Free the instance afterwards.
+- **No unwinding into C.** If aexlo panics internally, it catches the panic
+  and returns `AEXLO_ERR_PANIC` instead of unwinding into C. Free the
+  instance afterwards, as it may be left in an inconsistent state.
 - **Structs that grow.** `AexloLoadOptions` and `AexloParamInfo` start with
-  `struct_size`. Set it to `sizeof` the struct. A library older than the
-  header accepts a larger struct only when the fields it does not know are
-  zero, so it never ignores a setting silently.
-- **Enumerations are integers.** `AexloDepth`, `AexloParamKind` and the
-  other enumerations are `int32_t` with `#define` constants. A value that
-  names nothing returns `AEXLO_ERR_INVALID_ARGUMENT`.
-- **Version.** `aexlo_abi_version()` returns the version the library
-  implements; compare it with `AEXLO_ABI_VERSION` from the header.
+  `struct_size`. Always set it to `sizeof` the struct. Zero all unused
+  fields in `AexloLoadOptions`: an older library accepts a larger struct only
+  if every unknown field is zero, so settings are never ignored silently.
+  For `AexloParamInfo`, aexlo writes only the fields that fit in
+  `struct_size`.
+- **Enumerations are integers.** `AexloDepth`, `AexloOrder`,
+  `AexloRenderPath`, `AexloParamKind`, and `AexloStatus` are `int32_t` types
+  with `#define` constants. Passing an unknown value returns
+  `AEXLO_ERR_INVALID_ARGUMENT` (or `AEXLO_ERR_PARAM` for `AexloParamKind` in
+  `aexlo_set_param`).
+- **Version.** `aexlo_abi_version()` returns the C API version implemented
+  by the library. Compare it against `AEXLO_ABI_VERSION` from the header.
 
 ## 4. Functions
 
 | Function | What it does |
 | --- | --- |
-| `aexlo_abi_version` | The version of the C API the library implements |
-| `aexlo_last_error` | The message for the last failed call on this thread |
+| `aexlo_abi_version` | Return the C API version implemented by the library |
+| `aexlo_last_error` | Get the error message for the last failed call on this thread |
 | `aexlo_load` | Load a plugin from a file and run its setup |
-| `aexlo_load_entry` | Drive an entry point already in the process, such as a plugin linked into the program |
+| `aexlo_load_entry` | Load a plugin from an entry point already in the process, such as one linked into the program |
 | `aexlo_free` | Run setdown and free an instance |
-| `aexlo_about` | The plugin's About text |
-| `aexlo_param_count` | The number of parameters, the input layer at index 0 included |
-| `aexlo_param_info` | A parameter's kind, flags, slider range and number of choices |
-| `aexlo_param_name` | A parameter's name |
-| `aexlo_param_choice` | A popup parameter's choice label (1-based) |
-| `aexlo_get_param` / `aexlo_set_param` | Read and write a parameter value |
-| `aexlo_set_input` | Set the input layer to a copy of an image |
+| `aexlo_about` | Get the plugin's About text |
+| `aexlo_param_count` | Get the parameter count, including the input layer at index 0 |
+| `aexlo_param_info` | Get a parameter's kind, flags, slider range, and choice count |
+| `aexlo_param_name` | Get a parameter's name |
+| `aexlo_param_choice` | Get a popup parameter's choice label (1-based) |
+| `aexlo_get_param` / `aexlo_set_param` | Read or write a parameter value |
+| `aexlo_set_input` | Copy an image into the input layer |
 | `aexlo_set_output_size` | Set the output frame size |
-| `aexlo_set_time` | Set the time of the next render |
-| `aexlo_render` | Render along a render path |
-| `aexlo_output_info` | The output frame's size and depth |
-| `aexlo_read_output` | Copy the output into an image, converting depth and channel order |
+| `aexlo_set_time` | Set the time for the next render |
+| `aexlo_render` | Render a frame along a render path |
+| `aexlo_output_info` | Get the output frame's size and depth |
+| `aexlo_read_output` | Copy the output frame into an image, converting depth and channel order |
 
-`AexloParamValue` is a `kind` and a union `v`. Read and write the member
-that `kind` names: `f` for a float slider, `checkbox` for a checkbox, and so
-on. The union is 64 bytes, so members added later do not change its size.
+`AexloParamValue` pairs a `kind` with a union `v`. Read and write the union
+member named by `kind`, such as `f` for a float slider or `checkbox` for a
+checkbox. The union is fixed at 64 bytes so future members do not change its
+size.
 
 ## 5. Changing the API
 
-The header is generated from the crate by cbindgen, and
-`cargo test -p aexlo-capi --test header` fails when the checked-in header is
+cbindgen generates the header from the crate, and
+`cargo test -p aexlo-capi --test header` fails if the checked-in header is
 out of date. After changing the API, regenerate it:
 
 ```sh
 AEXLO_CAPI_UPDATE_HEADER=1 cargo test -p aexlo-capi --test header
 ```
 
-Once the API is released, do not change the signature of a function or the
-layout of a struct. Add a new function instead, or add a field at the end of
-a struct that has `struct_size`, with 0 meaning the old behavior. Raise
-`AEXLO_ABI_VERSION` when you break compatibility.
+Once the API is released, do not change existing function signatures or
+struct layouts. Instead, add a new function, or append a field to a struct
+that has `struct_size` with `0` meaning the old behavior. Increment
+`AEXLO_ABI_VERSION` if you break compatibility.
 
 ## 6. Limitations
 
-- The plugin runs in the caller's process. aexlo catches its own panics, but
-  a crash inside the plugin takes the program down. When it must not, run
-  the plugin in another process, as the `aexlo` CLI does, or through
-  [`aexlo-bridge`](wine.md#4-from-a-linux-program).
-- The host services (`AppHost`), observers, keyframes, layer parameters,
-  masks, text layers and projects are not in the C API yet.
+- Plugins run in the caller's process. aexlo catches its own panics, but a
+  crash inside a plugin brings down the whole process. If isolation is
+  required, run plugins in a separate process as the `aexlo` CLI does, or
+  use [`aexlo-bridge`](wine.md#4-from-a-linux-program).
+- Host services (`AppHost`), observers, keyframes, layer parameters, masks,
+  text layers, and projects are not exposed in the C API yet.
