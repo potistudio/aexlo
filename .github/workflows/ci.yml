@@ -56,3 +56,30 @@ jobs:
       # aexlo is the only crate published to crates.io; it must stay packageable.
       - name: package (aexlo)
         run: cargo package -p aexlo --locked --no-verify
+
+  # The C API's header and example are C, which no Rust test compiles. Build
+  # them here; one platform is enough, as the header is platform-neutral.
+  c-api:
+    name: C API
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build
+        run: cargo build -p aexlo-capi --locked
+
+      - name: header compiles as C99 and C++17
+        run: |
+          printf '#include "aexlo.h"\nint main(void) { return AEXLO_OK; }\n' > "$RUNNER_TEMP/aexlo_header.c"
+          for std in c99 c11; do
+            cc -std=$std -Wall -Wextra -Wpedantic -Werror \
+              -I crates/aexlo-capi/include -c "$RUNNER_TEMP/aexlo_header.c" -o "$RUNNER_TEMP/header_$std.o"
+          done
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
+            -x c++ -I crates/aexlo-capi/include -c "$RUNNER_TEMP/aexlo_header.c" -o "$RUNNER_TEMP/header_cpp.o"
+
+      - name: example compiles and links
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -I crates/aexlo-capi/include \
+            crates/aexlo-capi/examples/render.c -L target/debug -laexlo_capi -o "$RUNNER_TEMP/render"
