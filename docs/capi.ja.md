@@ -42,6 +42,17 @@ cp target/debug/aexlo_capi.dll .
 ./render.exe fixtures/plugins/windows/FillColor.aex out.ppm
 ```
 
+macOS では次のとおりです。
+
+```sh
+cargo build -p aexlo-capi
+clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
+  -L target/debug -laexlo_capi -o render
+DYLD_LIBRARY_PATH=target/debug ./render fixtures/plugins/macos/FillColor.plugin out.ppm
+```
+
+ヘッダは C99 と C++17 の両方で有効です。C++ では `= {0}` が `-Wextra` の `-Wmissing-field-initializers` を出すため、0 で初期化する構造体には `= {}` を使ってください。
+
 主な処理の流れは次のとおりです。
 
 ```c
@@ -57,7 +68,8 @@ if (aexlo_load("MyEffect.aex", &opts, &fx) != AEXLO_OK) {
   /* ... */
 }
 
-AexloParamValue amount = {AEXLO_PARAM_FLOAT_SLIDER};
+AexloParamValue amount = {0};
+amount.kind = AEXLO_PARAM_FLOAT_SLIDER;
 amount.v.f = 0.5;
 aexlo_set_param(fx, 1, &amount);
 
@@ -84,9 +96,9 @@ aexlo_free(fx);
   aexlo_about(fx, about, len + 1, &len);
   ```
 
-- **インスタンスは 1 つのスレッドで使う**：インスタンスは、それを読み込んだスレッドに紐づきます。別のスレッドから呼び出すと、`aexlo_free` を含めて何も実行せず `AEXLO_ERR_WRONG_THREAD` を返します。プラグインは GPU コンテキストやウィンドウハンドルなどの状態をスレッドごとに持つため、After Effects も 1 つのインスタンスを 1 つのスレッドからしか動かしません。別のインスタンスであれば、別々のスレッドで同時に動かせます。
-- **パニックを C 側に伝えない**：aexlo の内部でパニックが起きても、C 側に巻き戻さず `AEXLO_ERR_PANIC` を返します。インスタンスの状態が不整合になっている可能性があるため、そのあとはインスタンスを解放してください。ただし、`aexlo_free` 自体が `AEXLO_ERR_PANIC` を返した場合は、インスタンスはすでに解放されています。
-- **拡張できる構造体**：`AexloLoadOptions` と `AexloParamInfo` は、先頭に `struct_size` を持ちます。構造体を渡す前に、`struct_size` へ必ず構造体の `sizeof` を設定してください。`AexloLoadOptions` は、まず `= {0}` や `memset` で全体を 0 にしてから使ってください。古いライブラリは、未知のバイトがすべて 0 の場合にのみ大きい `AexloLoadOptions` を受け付け、未知の `AEXLO_LOAD_*` フラグは拒否します。そのため、指定した設定が黙って無視されることはありません。`AexloParamInfo` では、`struct_size` に収まるフィールドだけが書き込まれます。どちらの構造体でも、1024 を超える `struct_size` は受け付けません。
+- **インスタンスは 1 つのスレッドで使う**：インスタンスは、それを読み込んだスレッドに紐づきます。別のスレッドから呼び出すと、`aexlo_free` を含めて何も実行せず `AEXLO_ERR_WRONG_THREAD` を返します。プラグインは GPU コンテキストやウィンドウハンドルなどの状態をスレッドごとに持つため、After Effects も 1 つのインスタンスを 1 つのスレッドからしか動かしません。別のインスタンスであれば、別々のスレッドで同時に動かせます。別スレッドからの `aexlo_free` は何も解放しないため、インスタンスはセットダウンも実行されないまま確保されたままになります。読み込んだスレッドで解放してください。
+- **パニックを C 側に伝えない**：aexlo の内部でパニックが起きても、C 側に巻き戻さず `AEXLO_ERR_PANIC` を返します。ただし、その前に Rust の既定のパニックフックが stderr にパニックを出力します。インスタンスの状態が不整合になっている可能性があるため、そのあとはインスタンスを解放してください。ただし、`aexlo_free` 自体が `AEXLO_ERR_PANIC` を返した場合は、インスタンスはすでに解放されています。
+- **拡張できる構造体**：`AexloLoadOptions` と `AexloParamInfo` は、先頭に `struct_size` を持ちます。構造体を渡す前に、`struct_size` へ必ず構造体の `sizeof` を設定してください。`AexloLoadOptions` は、まず `= {0}` や `memset` で全体を 0 にしてから使ってください。古いライブラリは、未知のバイトがすべて 0 の場合にのみ大きい `AexloLoadOptions` を受け付け、未知の `AEXLO_LOAD_*` フラグは拒否します。そのため、指定した設定が黙って無視されることはありません。`AexloParamInfo` では、`struct_size` に収まるフィールドだけが書き込まれ、そのあと aexlo が知っているサイズが `struct_size` に書き戻されます。戻ってきた値が自分の `sizeof` より小さければ、ライブラリがヘッダより古いということです。どちらの構造体でも、1024 を超える `struct_size` は受け付けません。
 - **列挙型は整数**：`AexloDepth`、`AexloOrder`、`AexloRenderPath`、`AexloParamKind`、`AexloStatus` は、`int32_t` 型と `#define` 定数で定義しています。該当する定数のない値を渡すと `AEXLO_ERR_INVALID_ARGUMENT` を返します（`aexlo_set_param` の `AexloParamKind` では `AEXLO_ERR_PARAM` になります）。
 - **バージョン**：`aexlo_abi_version()` は、ライブラリが実装している C API のバージョンを返します。ヘッダの `AEXLO_ABI_VERSION` と一致するか確認してください。
 
@@ -105,7 +117,8 @@ aexlo_free(fx);
 | `aexlo_param_name` | パラメータの名前を取得する |
 | `aexlo_param_choice` | ポップアップパラメータの選択肢ラベル（1 始まり）を取得する |
 | `aexlo_get_param` / `aexlo_set_param` | パラメータの値を読み書きする |
-| `aexlo_set_input` | 各辺 `AEXLO_MAX_SIZE`（30000）までの画像を入力レイヤーにコピーする |
+| `aexlo_supports_depth` | プラグインが指定のビット深度で描画できるかを返す |
+| `aexlo_set_input` | 各辺 `AEXLO_MAX_SIZE`（30000）までの画像を入力レイヤーにコピーする。深度は描画の深度になるため、先に `aexlo_supports_depth` で確認する |
 | `aexlo_set_output_size` | 出力フレームのサイズを各辺 `AEXLO_MAX_SIZE`（30000）までの範囲で設定する |
 | `aexlo_set_time` | 次回の描画に使う時刻を設定する |
 | `aexlo_render` | 指定した描画経路でフレームを描画する |
@@ -129,3 +142,4 @@ API の公開後は、既存の関数シグネチャや構造体レイアウト�
 - プラグインは呼び出し側のプロセス内で動作します。aexlo 自身のパニックは捕捉できますが、プラグイン内部のクラッシュは防げず、プロセスごと終了します。プロセスを分離したい場合は、`aexlo` CLI のように別プロセスで動かすか、[`aexlo-bridge`](wine.ja.md#4-linux-のプログラムから使う) を使ってください。
 - フレームを確保する前に、aexlo はアロケータが必要なメモリを用意できるかを確認し、用意できなければ `AEXLO_ERR_LAYER` を返します。ただし、これは保証ではありません。たとえば、プラグインや別のスレッドがメモリを使ってあとで不足した場合は、ほかの Rust プログラムと同じようにプロセスが強制終了します。Linux と macOS は既定でメモリをオーバーコミットするため、アロケータが確保を断ることはほとんどなく、代わりにシステムがプロセスを終了させます。
 - ホストサービス（`AppHost`）、オブザーバー、キーフレーム、レイヤーパラメータ、マスク、テキストレイヤー、プロジェクトは、まだ C API に対応していません。
+- 描画を中断したり進捗を受け取ったりする手段はありません。`aexlo_render` はフレームが終わるまで戻らず、`AEXLO_ERR_CANCELLED` はプラグイン自身が描画を中断したときだけ返ります。

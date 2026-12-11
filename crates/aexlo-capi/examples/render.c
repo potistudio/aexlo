@@ -4,9 +4,16 @@
  *
  *     render <plugin> <out.ppm>
  *
- * Build (Windows, after `cargo build -p aexlo-capi`):
- *     clang render.c -I ../include -L ../../../target/debug -laexlo_capi.dll -o render.exe
- * and put aexlo_capi.dll next to render.exe.
+ * Build (after `cargo build -p aexlo-capi`, from the repository root):
+ * Windows
+ *     clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
+ *       -L target/debug -laexlo_capi.dll -o render.exe
+ *     cp target/debug/aexlo_capi.dll .
+ * macOS
+ *     clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
+ *       -L target/debug -laexlo_capi -o render
+ *     DYLD_LIBRARY_PATH=target/debug ./render \
+ *       fixtures/plugins/macos/FillColor.plugin out.ppm
  */
 
 #define _CRT_SECURE_NO_WARNINGS /* fopen on MSVC */

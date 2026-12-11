@@ -47,6 +47,19 @@ cp target/debug/aexlo_capi.dll .
 ./render.exe fixtures/plugins/windows/FillColor.aex out.ppm
 ```
 
+On macOS:
+
+```sh
+cargo build -p aexlo-capi
+clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
+  -L target/debug -laexlo_capi -o render
+DYLD_LIBRARY_PATH=target/debug ./render fixtures/plugins/macos/FillColor.plugin out.ppm
+```
+
+The header is valid C99 and C++17. In C++, `= {0}` draws
+`-Wmissing-field-initializers` from `-Wextra`: use `= {}` for the structs
+the API asks you to zero.
+
 The main flow looks like this:
 
 ```c
@@ -62,7 +75,8 @@ if (aexlo_load("MyEffect.aex", &opts, &fx) != AEXLO_OK) {
   /* ... */
 }
 
-AexloParamValue amount = {AEXLO_PARAM_FLOAT_SLIDER};
+AexloParamValue amount = {0};
+amount.kind = AEXLO_PARAM_FLOAT_SLIDER;
 amount.v.f = 0.5;
 aexlo_set_param(fx, 1, &amount);
 
@@ -104,10 +118,13 @@ Every function follows these rules.
   returns `AEXLO_ERR_WRONG_THREAD`. Because plugins keep per-thread state
   such as GPU contexts and window handles, After Effects drives each
   instance from a single thread at a time. Separate instances can run on
-  separate threads.
+  separate threads. `aexlo_free` from another thread frees nothing, so the
+  instance stays allocated, with its setdown not run, until its own thread
+  frees it.
 - **No unwinding into C.** If aexlo panics internally, it catches the panic
-  and returns `AEXLO_ERR_PANIC` instead of unwinding into C. Free the
-  instance afterwards, as it may be left in an inconsistent state. If
+  and returns `AEXLO_ERR_PANIC` instead of unwinding into C. Rust's default
+  panic hook still prints the panic on stderr before the call returns. Free
+  the instance afterwards, as it may be left in an inconsistent state. If
   `aexlo_free` itself returns `AEXLO_ERR_PANIC`, the instance is already
   freed.
 - **Structs that grow.** `AexloLoadOptions` and `AexloParamInfo` start with
@@ -116,7 +133,10 @@ Every function follows these rules.
   larger `AexloLoadOptions` only when every unknown byte is zero, and it
   refuses unknown `AEXLO_LOAD_*` flags. That way, settings are never ignored
   silently. For `AexloParamInfo`, aexlo writes only the fields that fit in
-  `struct_size`. A `struct_size` over 1024 is refused for both structs.
+  `struct_size`, and then writes the size it knows into `struct_size`: when
+  that comes back smaller than your `sizeof`, the library is older than the
+  header you compiled against. A `struct_size` over 1024 is refused for
+  both structs.
 - **Enumerations are integers.** `AexloDepth`, `AexloOrder`,
   `AexloRenderPath`, `AexloParamKind`, and `AexloStatus` are `int32_t` types
   with `#define` constants. Passing an unknown value returns
@@ -140,7 +160,8 @@ Every function follows these rules.
 | `aexlo_param_name` | Get a parameter's name |
 | `aexlo_param_choice` | Get a popup parameter's choice label (1-based) |
 | `aexlo_get_param` / `aexlo_set_param` | Read or write a parameter value |
-| `aexlo_set_input` | Copy an image into the input layer, with each side up to `AEXLO_MAX_SIZE` (30000) |
+| `aexlo_supports_depth` | Whether the plugin renders at a given bit depth |
+| `aexlo_set_input` | Copy an image into the input layer, with each side up to `AEXLO_MAX_SIZE` (30000); its depth becomes the render's depth, so check `aexlo_supports_depth` first |
 | `aexlo_set_output_size` | Set the output frame size, up to `AEXLO_MAX_SIZE` (30000) on each side |
 | `aexlo_set_time` | Set the time for the next render |
 | `aexlo_render` | Render a frame along a render path |
@@ -183,3 +204,6 @@ always changes `sizeof`. A test in `src/types.rs` checks this. Increment
   refuses there, and the system ends the process instead.
 - Host services (`AppHost`), observers, keyframes, layer parameters, masks,
   text layers, and projects are not exposed in the C API yet.
+- A render cannot be cancelled and its progress cannot be followed from C:
+  `aexlo_render` returns when the frame is done. `AEXLO_ERR_CANCELLED` comes
+  back only when the plugin itself stops the render.
