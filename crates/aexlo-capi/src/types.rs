@@ -27,6 +27,7 @@ pub const AEXLO_ORDER_ARGB: AexloOrder = 1;
 pub type AexloRenderPath = i32;
 /// GPU when the plugin supports it, else smart render, else the legacy
 /// render, falling through when one fails. This is how After Effects picks.
+/// Renders on the CPU when the GPU staging frames do not fit in memory.
 pub const AEXLO_RENDER_AUTO: AexloRenderPath = 0;
 /// `PF_Cmd_RENDER` only.
 pub const AEXLO_RENDER_LEGACY: AexloRenderPath = 1;
@@ -147,11 +148,15 @@ pub struct AexloLoadOptions {
 }
 
 /// What a parameter is, from `aexlo_param_info`. Set `struct_size` to
-/// `sizeof(AexloParamInfo)` before the call; aexlo writes the fields that fit.
+/// `sizeof(AexloParamInfo)` before the call; aexlo writes the fields that fit
+/// and then the size it knows, so a caller can tell whether the library is
+/// older or newer than the header it compiled against.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct AexloParamInfo {
-	/// `sizeof(AexloParamInfo)`, set by the caller.
+	/// `sizeof(AexloParamInfo)`, set by the caller. On return, the size this
+	/// aexlo knows: smaller than the caller's `sizeof` when the library is
+	/// older than the header.
 	pub struct_size: u32,
 	/// One of `AEXLO_PARAM_*`, or another `PF_ParamType` value.
 	pub kind: AexloParamKind,

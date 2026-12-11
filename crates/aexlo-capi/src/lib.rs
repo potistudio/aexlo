@@ -292,6 +292,10 @@ pub unsafe extern "C" fn aexlo_free(fx: *mut AexloInstance) -> AexloStatus {
 /// The text the plugin shows in its About box (`PF_Cmd_ABOUT`). Written as
 /// `aexlo_last_error` describes.
 ///
+/// `fx` is not `const` here, unlike the other queries: the command may change
+/// the plugin's state, so it takes the instance exclusively, as the render
+/// calls do.
+///
 /// # Safety
 /// `fx` a live instance or NULL; `buf` and `out_len` as for
 /// `aexlo_last_error`.
@@ -399,7 +403,8 @@ pub unsafe extern "C" fn aexlo_param_name(
 
 /// The label of choice `choice` of the popup parameter at `index`. `choice`
 /// is 1-based, like the popup value: `1..=choice_count` from
-/// `aexlo_param_info`. Written as `aexlo_last_error` describes.
+/// `aexlo_param_info`, so `AexloParamData::popup` can be passed as it is.
+/// Written as `aexlo_last_error` describes.
 ///
 /// # Safety
 /// `fx` a live instance or NULL; `buf` and `out_len` as for
@@ -408,7 +413,7 @@ pub unsafe extern "C" fn aexlo_param_name(
 pub unsafe extern "C" fn aexlo_param_choice(
 	fx: *const AexloInstance,
 	index: usize,
-	choice: u32,
+	choice: i32,
 	buf: *mut c_char,
 	cap: usize,
 	out_len: *mut usize,
@@ -420,8 +425,9 @@ pub unsafe extern "C" fn aexlo_param_choice(
 		let choices = fx
 			.param_choices(index)
 			.ok_or_else(|| Failure::new(AEXLO_ERR_PARAM, format!("parameter {index} has no choices")))?;
-		let label = (choice as usize)
-			.checked_sub(1)
+		let label = usize::try_from(choice)
+			.ok()
+			.and_then(|choice| choice.checked_sub(1))
 			.and_then(|i| choices.get(i))
 			.ok_or_else(|| {
 				Failure::new(
@@ -488,9 +494,33 @@ pub unsafe extern "C" fn aexlo_set_param(
 
 // --- Rendering ---------------------------------------------------------------
 
+/// Whether the plugin renders at `depth`, one of `AEXLO_DEPTH_*`: 8 bpc always,
+/// 16 bpc when the plugin declared `PF_OutFlag_DEEP_COLOR_AWARE`, 32 bpc when
+/// it declared `PF_OutFlag2_FLOAT_COLOR_AWARE`. Check it before
+/// `aexlo_set_input`, whose depth becomes the render's depth.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `out` NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_supports_depth(
+	fx: *const AexloInstance,
+	depth: AexloDepth,
+	out: *mut bool,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = unsafe { instance(fx) }?;
+		let depth = depth_kind(depth)?;
+		// SAFETY: the caller's contract.
+		unsafe { put(out, fx.supports_depth(depth), "out") }
+	})
+}
+
 /// Set the input layer to a copy of `image`, up to `AEXLO_MAX_SIZE` on each
-/// side. Its depth becomes the depth of the render. The output size does not
-/// follow; set it with `aexlo_set_output_size`.
+/// side. Its depth becomes the depth of the render; check
+/// `aexlo_supports_depth` first, as a plugin handed a depth it never declared
+/// typically errors or renders garbage. The output size does not follow; set
+/// it with `aexlo_set_output_size`.
 ///
 /// # Safety
 /// `fx` a live instance or NULL; `image` NULL or readable, with `data`
@@ -554,6 +584,9 @@ pub unsafe extern "C" fn aexlo_set_time(fx: *mut AexloInstance, time: AexloTime)
 
 /// Render a frame along `path`, one of `AEXLO_RENDER_*`.
 ///
+/// `AEXLO_RENDER_AUTO` picks the path as After Effects does, and renders on
+/// the CPU when the GPU staging frames do not fit in memory.
+///
 /// # Safety
 /// `fx` a live instance or NULL.
 #[unsafe(no_mangle)]
@@ -561,17 +594,14 @@ pub unsafe extern "C" fn aexlo_render(fx: *mut AexloInstance, path: AexloRenderP
 	guard(|| {
 		// SAFETY: the caller's contract.
 		let fx = unsafe { instance_mut(fx) }?;
-		if path == AEXLO_RENDER_GPU || (path == AEXLO_RENDER_AUTO && fx.supports_gpu()) {
-			// The GPU path stages the input and the output as 32-bit floats.
-			let (iw, ih) = fx.input_size();
-			let (ow, oh) = fx.output_size();
-			reserve_frames(&[(iw, ih, PixelDepthKind::F32), (ow, oh, PixelDepthKind::F32)])?;
-		}
 		match path {
-			AEXLO_RENDER_AUTO => fx.render_frame()?,
+			AEXLO_RENDER_AUTO => render_auto(fx)?,
 			AEXLO_RENDER_LEGACY => fx.render_with(RenderPath::Legacy)?,
 			AEXLO_RENDER_SMART => fx.render_with(RenderPath::Smart)?,
-			AEXLO_RENDER_GPU => fx.render_with(RenderPath::Gpu)?,
+			AEXLO_RENDER_GPU => {
+				reserve_gpu_frames(fx)?;
+				fx.render_with(RenderPath::Gpu)?;
+			}
 			other => {
 				return Err(Failure::invalid(format!(
 					"render path {other} is not one of AEXLO_RENDER_*"
@@ -580,6 +610,35 @@ pub unsafe extern "C" fn aexlo_render(fx: *mut AexloInstance, path: AexloRenderP
 		}
 		Ok(())
 	})
+}
+
+/// Reserve the 32-bit float frames the GPU path stages the input and the
+/// output in, so a render that cannot fit them fails instead of aborting.
+fn reserve_gpu_frames(fx: &PluginInstance) -> Result<(), Failure> {
+	let (iw, ih) = fx.input_size();
+	let (ow, oh) = fx.output_size();
+	reserve_frames(&[(iw, ih, PixelDepthKind::F32), (ow, oh, PixelDepthKind::F32)])
+}
+
+/// Render the way After Effects picks the path, as `render_frame` does.
+///
+/// The GPU path needs the float staging frames. Without the memory for them
+/// the frame can still be made on the CPU, so render through smart render or
+/// the legacy path instead of failing a frame that would have succeeded.
+fn render_auto(fx: &mut PluginInstance) -> Result<(), Failure> {
+	if !fx.supports_gpu() || reserve_gpu_frames(fx).is_ok() {
+		return Ok(fx.render_frame()?);
+	}
+	// `render_frame` would take the GPU path and fail to allocate its frames.
+	if fx.supports_smart_render() {
+		match fx.render_with(RenderPath::Smart) {
+			Ok(()) => return Ok(()),
+			// A cancelled render is not retried on another path.
+			Err(error) if error.is_cancelled() => return Err(error.into()),
+			Err(_) => {}
+		}
+	}
+	Ok(fx.render_with(RenderPath::Legacy)?)
 }
 
 /// The size and depth of the output frame. Any of the pointers may be NULL.

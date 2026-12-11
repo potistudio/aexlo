@@ -68,9 +68,13 @@ typedef int32_t (*AexloEntryPoint)(int32_t cmd,
 typedef int32_t AexloParamKind;
 
 // What a parameter is, from `aexlo_param_info`. Set `struct_size` to
-// `sizeof(AexloParamInfo)` before the call; aexlo writes the fields that fit.
+// `sizeof(AexloParamInfo)` before the call; aexlo writes the fields that fit
+// and then the size it knows, so a caller can tell whether the library is
+// older or newer than the header it compiled against.
 typedef struct AexloParamInfo {
-  // `sizeof(AexloParamInfo)`, set by the caller.
+  // `sizeof(AexloParamInfo)`, set by the caller. On return, the size this
+  // aexlo knows: smaller than the caller's `sizeof` when the library is
+  // older than the header.
   uint32_t struct_size;
   // One of `AEXLO_PARAM_*`, or another `PF_ParamType` value.
   AexloParamKind kind;
@@ -256,6 +260,7 @@ typedef int32_t AexloRenderPath;
 
 // GPU when the plugin supports it, else smart render, else the legacy
 // render, falling through when one fails. This is how After Effects picks.
+// Renders on the CPU when the GPU staging frames do not fit in memory.
 #define AEXLO_RENDER_AUTO 0
 
 // `PF_Cmd_RENDER` only.
@@ -392,6 +397,10 @@ AexloStatus aexlo_free(struct AexloInstance *fx);
 // The text the plugin shows in its About box (`PF_Cmd_ABOUT`). Written as
 // `aexlo_last_error` describes.
 //
+// `fx` is not `const` here, unlike the other queries: the command may change
+// the plugin's state, so it takes the instance exclusively, as the render
+// calls do.
+//
 // # Safety
 // `fx` a live instance or NULL; `buf` and `out_len` as for
 // `aexlo_last_error`.
@@ -427,14 +436,15 @@ AexloStatus aexlo_param_name(const struct AexloInstance *fx,
 
 // The label of choice `choice` of the popup parameter at `index`. `choice`
 // is 1-based, like the popup value: `1..=choice_count` from
-// `aexlo_param_info`. Written as `aexlo_last_error` describes.
+// `aexlo_param_info`, so `AexloParamData::popup` can be passed as it is.
+// Written as `aexlo_last_error` describes.
 //
 // # Safety
 // `fx` a live instance or NULL; `buf` and `out_len` as for
 // `aexlo_last_error`.
 AexloStatus aexlo_param_choice(const struct AexloInstance *fx,
                                size_t index,
-                               uint32_t choice,
+                               int32_t choice,
                                char *buf,
                                size_t cap,
                                size_t *out_len);
@@ -456,9 +466,20 @@ AexloStatus aexlo_set_param(struct AexloInstance *fx,
                             size_t index,
                             const struct AexloParamValue *value);
 
+// Whether the plugin renders at `depth`, one of `AEXLO_DEPTH_*`: 8 bpc always,
+// 16 bpc when the plugin declared `PF_OutFlag_DEEP_COLOR_AWARE`, 32 bpc when
+// it declared `PF_OutFlag2_FLOAT_COLOR_AWARE`. Check it before
+// `aexlo_set_input`, whose depth becomes the render's depth.
+//
+// # Safety
+// `fx` a live instance or NULL; `out` NULL or writable.
+AexloStatus aexlo_supports_depth(const struct AexloInstance *fx, AexloDepth depth, bool *out);
+
 // Set the input layer to a copy of `image`, up to `AEXLO_MAX_SIZE` on each
-// side. Its depth becomes the depth of the render. The output size does not
-// follow; set it with `aexlo_set_output_size`.
+// side. Its depth becomes the depth of the render; check
+// `aexlo_supports_depth` first, as a plugin handed a depth it never declared
+// typically errors or renders garbage. The output size does not follow; set
+// it with `aexlo_set_output_size`.
 //
 // # Safety
 // `fx` a live instance or NULL; `image` NULL or readable, with `data`
@@ -479,6 +500,9 @@ AexloStatus aexlo_set_output_size(struct AexloInstance *fx, uint32_t width, uint
 AexloStatus aexlo_set_time(struct AexloInstance *fx, struct AexloTime time);
 
 // Render a frame along `path`, one of `AEXLO_RENDER_*`.
+//
+// `AEXLO_RENDER_AUTO` picks the path as After Effects does, and renders on
+// the CPU when the GPU staging frames do not fit in memory.
 //
 // # Safety
 // `fx` a live instance or NULL.

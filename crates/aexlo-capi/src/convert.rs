@@ -157,7 +157,8 @@ pub(crate) unsafe fn load_options(opts: *const AexloLoadOptions) -> Result<LoadO
 }
 
 /// Copy `info` into the caller's struct, as many bytes as its `struct_size`
-/// says it has, leaving `struct_size` as the caller set it. A size over
+/// says it has, and write back the size this aexlo knows, so a caller can
+/// tell whether the library is older or newer than its header. A size over
 /// [`MAX_STRUCT_SIZE`] is refused, as [`read_sized`] refuses it.
 ///
 /// # Safety
@@ -174,8 +175,10 @@ pub(crate) unsafe fn write_sized<T>(out: *mut T, value: &T, what: &str) -> Resul
 	let n = size.min(size_of::<T>());
 	let skip = size_of::<u32>();
 	// SAFETY: bytes `skip..n` lie inside both `value` and the caller's
-	// `size`-byte struct, which are distinct objects.
+	// `size`-byte struct, which are distinct objects, and the size field is
+	// inside it too, whatever `struct_size` says.
 	unsafe {
+		out.cast::<u32>().write_unaligned(size_of::<T>() as u32);
 		std::ptr::copy_nonoverlapping(
 			(value as *const T).cast::<u8>().add(skip),
 			out.cast::<u8>().add(skip),
@@ -631,6 +634,29 @@ mod tests {
 		let out = block.as_mut_ptr().cast::<AexloParamInfo>();
 		assert!(unsafe { write_sized(out, &info, "AexloParamInfo") }.is_err());
 		assert!(block[4..].iter().all(|&b| b == 0), "nothing is written");
+	}
+
+	#[test]
+	fn a_written_struct_gets_the_size_the_library_knows() {
+		let info = AexloParamInfo {
+			struct_size: 8,
+			kind: AEXLO_PARAM_POPUP,
+			flags: 0,
+			ui_flags: 0,
+			choice_count: 3,
+			hidden: false,
+			disabled: false,
+			has_range: false,
+			range_min: 0.0,
+			range_max: 0.0,
+		};
+		// A caller compiled against a smaller struct: only `kind` fits.
+		let mut out: AexloParamInfo = unsafe { std::mem::zeroed() };
+		out.struct_size = 8;
+		unsafe { write_sized(&mut out as *mut AexloParamInfo, &info, "AexloParamInfo") }.unwrap();
+		assert_eq!(out.struct_size, size_of::<AexloParamInfo>() as u32);
+		assert_eq!(out.kind, AEXLO_PARAM_POPUP);
+		assert_eq!(out.choice_count, 0, "past struct_size, nothing is written");
 	}
 
 	#[test]

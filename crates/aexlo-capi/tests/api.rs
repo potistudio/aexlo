@@ -126,6 +126,11 @@ fn info(fx: *mut AexloInstance, index: usize) -> AexloParamInfo {
 	let mut info: AexloParamInfo = unsafe { std::mem::zeroed() };
 	info.struct_size = size_of::<AexloParamInfo>() as u32;
 	assert_eq!(unsafe { aexlo_param_info(fx, index, &mut info) }, AEXLO_OK);
+	assert_eq!(
+		info.struct_size as usize,
+		size_of::<AexloParamInfo>(),
+		"the library writes back the size it knows"
+	);
 	info
 }
 
@@ -156,6 +161,10 @@ fn describes_the_plugin_and_its_parameters() {
 		assert_eq!(string(|b, c, l| aexlo_param_choice(fx, MODE, 3, b, c, l)), "Three");
 		assert_eq!(
 			aexlo_param_choice(fx, MODE, 0, ptr::null_mut(), 0, ptr::null_mut()),
+			AEXLO_ERR_PARAM
+		);
+		assert_eq!(
+			aexlo_param_choice(fx, MODE, -1, ptr::null_mut(), 0, ptr::null_mut()),
 			AEXLO_ERR_PARAM
 		);
 
@@ -288,6 +297,31 @@ fn a_new_input_and_output_size_carry_into_the_render() {
 		assert_eq!(aexlo_set_input(fx, &wide), AEXLO_ERR_LAYER);
 		assert!(last_error().contains("30000"), "{}", last_error());
 
+		assert_eq!(aexlo_free(fx), AEXLO_OK);
+	}
+}
+
+#[test]
+fn reports_the_depths_the_plugin_supports() {
+	let fx = load(None);
+	unsafe {
+		let mut supported = false;
+		assert_eq!(aexlo_supports_depth(fx, AEXLO_DEPTH_U8, &mut supported), AEXLO_OK);
+		assert!(supported, "8 bpc is always supported");
+		for depth in [AEXLO_DEPTH_U16, AEXLO_DEPTH_F32] {
+			assert_eq!(aexlo_supports_depth(fx, depth, &mut supported), AEXLO_OK);
+			assert!(!supported, "the fake plugin declares no deep color support");
+		}
+		assert_eq!(aexlo_supports_depth(fx, 12, &mut supported), AEXLO_ERR_INVALID_ARGUMENT);
+		assert!(last_error().contains("depth 12"), "{}", last_error());
+		assert_eq!(
+			aexlo_supports_depth(ptr::null(), AEXLO_DEPTH_U8, &mut supported),
+			AEXLO_ERR_INVALID_ARGUMENT
+		);
+		assert_eq!(
+			aexlo_supports_depth(fx, AEXLO_DEPTH_U8, ptr::null_mut()),
+			AEXLO_ERR_INVALID_ARGUMENT
+		);
 		assert_eq!(aexlo_free(fx), AEXLO_OK);
 	}
 }
