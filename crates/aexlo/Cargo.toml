@@ -7,8 +7,8 @@ rust-version = { workspace = true }
 description = "Load and run After Effects plugins outside of After Effects."
 license = { workspace = true }
 repository = { workspace = true }
-keywords = ["after-effects", "graphics", "emulator"]
-categories = ["emulators"]
+keywords = ["after-effects", "adobe", "vfx", "compositing", "plugin-host"]
+categories = ["emulators", "graphics", "multimedia::video", "development-tools::ffi", "rendering"]
 readme = "../../README.md"
 
 # After Effects plugins only exist for Windows and macOS, and docs.rs builds
