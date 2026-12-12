@@ -33,7 +33,7 @@ use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
 use std::thread::{self, ThreadId};
 
-use aexlo::{Host, Loader, PixelDepthKind, PluginInstance, RenderPath, Time};
+use aexlo::{Downsample, Host, Loader, PixelDepthKind, PluginInstance, RenderPath, Time};
 
 use convert::*;
 pub use status::*;
@@ -117,6 +117,26 @@ unsafe fn put<T>(out: *mut T, value: T, what: &str) -> Result<(), Failure> {
 	// SAFETY: not NULL, and the caller's contract.
 	unsafe { out.write(value) };
 	Ok(())
+}
+
+/// Write a frame's `(width, height, depth)` through whichever pointers are
+/// not NULL.
+///
+/// # Safety
+/// Each pointer must be NULL or valid for a write.
+unsafe fn put_info(width: *mut u32, height: *mut u32, depth: *mut AexloDepth, info: (u32, u32, AexloDepth)) {
+	// SAFETY: each is NULL or writable, by the caller's contract.
+	unsafe {
+		if let Some(width) = width.as_mut() {
+			*width = info.0;
+		}
+		if let Some(height) = height.as_mut() {
+			*height = info.1;
+		}
+		if let Some(depth) = depth.as_mut() {
+			*depth = info.2;
+		}
+	}
 }
 
 /// A frame size within After Effects' limit. It does not promise the frame
@@ -492,6 +512,51 @@ pub unsafe extern "C" fn aexlo_set_param(
 	})
 }
 
+/// Link the layer parameter at `index` to a copy of `image`, up to
+/// `AEXLO_MAX_SIZE` on each side: the layer the plugin reads through
+/// `PF_CHECKOUT_PARAM` and smart-render layer checkouts. Index 0, the input
+/// layer, is set with `aexlo_set_input` instead. The plugin reads the layer at
+/// the depth it is given, so pass it at the input's depth.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `image` as for `aexlo_set_input`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_set_layer_param(
+	fx: *mut AexloInstance,
+	index: usize,
+	image: *const AexloImage,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = unsafe { instance_mut(fx) }?;
+		// SAFETY: the caller's contract; every field is an integer or pointer.
+		let image = unsafe { image.as_ref() }.ok_or_else(|| Failure::invalid("image is NULL"))?;
+		check_size(image.width, image.height)?;
+		// SAFETY: the caller's contract.
+		let layer = unsafe { image_to_layer(image) }?;
+		match layer {
+			aexlo::AnyLayer::U8(layer) => fx.set_layer_param(index, Some(layer))?,
+			aexlo::AnyLayer::U16(layer) => fx.set_layer_param(index, Some(layer))?,
+			aexlo::AnyLayer::F32(layer) => fx.set_layer_param(index, Some(layer))?,
+		}
+		Ok(())
+	})
+}
+
+/// Unlink the layer parameter at `index`, as when its popup in After Effects
+/// is set to "None". Unlinking a parameter that has no layer does nothing.
+///
+/// # Safety
+/// `fx` a live instance or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_clear_layer_param(fx: *mut AexloInstance, index: usize) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		unsafe { instance_mut(fx) }?.clear_layer_param(index)?;
+		Ok(())
+	})
+}
+
 // --- Rendering ---------------------------------------------------------------
 
 /// Whether the plugin renders at `depth`, one of `AEXLO_DEPTH_*`: 8 bpc always,
@@ -513,6 +578,39 @@ pub unsafe extern "C" fn aexlo_supports_depth(
 		let depth = depth_kind(depth)?;
 		// SAFETY: the caller's contract.
 		unsafe { put(out, fx.supports_depth(depth), "out") }
+	})
+}
+
+/// Whether the plugin renders on the GPU: it declared
+/// `PF_OutFlag2_SUPPORTS_GPU_RENDER_F32`, and the `AEXLO_DISABLE_GPU`
+/// environment variable is not set. `AEXLO_RENDER_AUTO` tries the GPU path
+/// first when this is true. Whether a GPU device is there shows only when
+/// that path runs.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `out` NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_supports_gpu(fx: *const AexloInstance, out: *mut bool) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = unsafe { instance(fx) }?;
+		// SAFETY: the caller's contract.
+		unsafe { put(out, fx.supports_gpu(), "out") }
+	})
+}
+
+/// Whether the plugin renders through smart render
+/// (`PF_OutFlag2_SUPPORTS_SMART_RENDER`), which `AEXLO_RENDER_SMART` needs.
+///
+/// # Safety
+/// `fx` a live instance or NULL; `out` NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_supports_smart_render(fx: *const AexloInstance, out: *mut bool) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = unsafe { instance(fx) }?;
+		// SAFETY: the caller's contract.
+		unsafe { put(out, fx.supports_smart_render(), "out") }
 	})
 }
 
@@ -550,6 +648,28 @@ pub unsafe extern "C" fn aexlo_set_input(fx: *mut AexloInstance, image: *const A
 	})
 }
 
+/// The size and depth of the input layer: the size from `AexloLoadOptions`
+/// until `aexlo_set_input` sets one. Any of the pointers may be NULL.
+///
+/// # Safety
+/// `fx` a live instance or NULL; each pointer NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_input_info(
+	fx: *const AexloInstance,
+	width: *mut u32,
+	height: *mut u32,
+	depth: *mut AexloDepth,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = unsafe { instance(fx) }?;
+		let (w, h) = fx.input_size();
+		// SAFETY: the caller's contract.
+		unsafe { put_info(width, height, depth, (w, h, depth_of(fx.input_depth()))) };
+		Ok(())
+	})
+}
+
 /// Set the size of the output frame, up to `AEXLO_MAX_SIZE` on each side.
 ///
 /// # Safety
@@ -578,6 +698,41 @@ pub unsafe extern "C" fn aexlo_set_time(fx: *mut AexloInstance, time: AexloTime)
 		let time = Time::new(time.value, time.step, time.scale)
 			.ok_or_else(|| Failure::invalid("time step and scale must be positive"))?;
 		fx.set_time(time);
+		Ok(())
+	})
+}
+
+/// Tell the plugin the next frames render at `x` and `y` of full resolution
+/// (`PF_InData.downsample_x` and `downsample_y`), as After Effects does at
+/// Half resolution with `{ 1, 2 }`. Plugins start at `{ 1, 1 }`.
+///
+/// This only reports the factor: set an input and an output of the reduced
+/// size yourself. `PF_InData.width` and `height` then report the input
+/// scaled back up to full resolution, as the SDK describes them. Parameter
+/// values are passed as they are set: a point stays in the coordinates it was
+/// given in.
+///
+/// # Safety
+/// `fx` a live instance or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_set_downsample(
+	fx: *mut AexloInstance,
+	x: AexloDownsample,
+	y: AexloDownsample,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let fx = unsafe { instance_mut(fx) }?;
+		let factor = |d: AexloDownsample, axis: &str| {
+			Downsample::new(d.num, d.den).ok_or_else(|| {
+				Failure::invalid(format!(
+					"downsample {axis} {}/{} is not within 0 < num <= den",
+					d.num, d.den
+				))
+			})
+		};
+		let (x, y) = (factor(x, "x")?, factor(y, "y")?);
+		fx.set_downsample(x, y);
 		Ok(())
 	})
 }
@@ -656,18 +811,8 @@ pub unsafe extern "C" fn aexlo_output_info(
 		// SAFETY: the caller's contract.
 		let fx = unsafe { instance(fx) }?;
 		let (w, h) = fx.output_size();
-		// SAFETY: each is NULL or writable, by the caller's contract.
-		unsafe {
-			if let Some(width) = width.as_mut() {
-				*width = w;
-			}
-			if let Some(height) = height.as_mut() {
-				*height = h;
-			}
-			if let Some(depth) = depth.as_mut() {
-				*depth = depth_of(fx.output_depth());
-			}
-		}
+		// SAFETY: the caller's contract.
+		unsafe { put_info(width, height, depth, (w, h, depth_of(fx.output_depth()))) };
 		Ok(())
 	})
 }

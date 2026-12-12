@@ -618,6 +618,37 @@ impl PluginInstance {
 		self.smart_render_data.set_output_rect(width as i32, height as i32);
 	}
 
+	/// Tell the plugin the next frames render at `x` and `y` of full
+	/// resolution (`in_data.downsample_x` and `downsample_y`), as After
+	/// Effects does at Half or Quarter resolution. Plugins start at
+	/// [`Downsample::FULL`](crate::Downsample::FULL).
+	///
+	/// This only reports the factor: give the plugin an input and an output of
+	/// the reduced size yourself ([`Self::set_input_layer`],
+	/// [`Self::set_render_size`]). `in_data.width` and `height` then report
+	/// the input scaled back up to full resolution, as the SDK guide describes
+	/// them. Parameter values are passed as they are set: a point stays in the
+	/// coordinates it was given in.
+	///
+	/// ```no_run
+	/// use aexlo::{Downsample, Host};
+	///
+	/// let mut fx = Host::get().load("MyEffect.aex")?;
+	/// let half = Downsample::new(1, 2).unwrap();
+	/// fx.set_downsample(half, half);
+	/// fx.set_render_size(960, 540);
+	/// # Ok::<(), aexlo::AexloError>(())
+	/// ```
+	pub fn set_downsample(&mut self, x: crate::Downsample, y: crate::Downsample) {
+		crate::timestamp::touch();
+		self.render_context.set_downsample(x, y);
+	}
+
+	/// The factors set by [`Self::set_downsample`], `(x, y)`.
+	pub fn downsample(&self) -> (crate::Downsample, crate::Downsample) {
+		self.render_context.downsample()
+	}
+
 	/// Set the time the next commands operate on (e.g. `Time::frame(n, 30)` for
 	/// frame `n` of a 30 fps comp). It is the time of the effect's layer, which
 	/// is comp time unless a [project](Self::set_project) offsets or stretches

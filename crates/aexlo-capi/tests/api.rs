@@ -433,3 +433,242 @@ fn a_short_buffer_reports_the_length_it_needs() {
 fn the_library_reports_its_abi_version() {
 	assert_eq!(aexlo_abi_version(), AEXLO_ABI_VERSION);
 }
+
+/// What the layered plugin saw in its last render on this thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Seen {
+	downsample_x: (i32, u32),
+	downsample_y: (i32, u32),
+	size: (i32, i32),
+	/// The size and first pixel (alpha, red, green, blue) of the layer
+	/// parameter, when one is linked.
+	matte: Option<(i32, i32, [u8; 4])>,
+}
+
+thread_local! {
+	static SEEN: std::cell::Cell<Option<Seen>> = const { std::cell::Cell::new(None) };
+}
+
+const MATTE: usize = 1;
+
+/// A plugin with one layer parameter. It declares smart render and GPU
+/// support, though only its legacy render does anything: it records what it
+/// sees in [`SEEN`].
+unsafe extern "C" fn layered(
+	cmd: i32,
+	in_data: *mut c_void,
+	out_data: *mut c_void,
+	_params: *mut c_void,
+	_output: *mut c_void,
+	_extra: *mut c_void,
+) -> i32 {
+	let in_data = in_data.cast::<PF_InData>();
+	let out_data = out_data.cast::<PF_OutData>();
+	unsafe {
+		match cmd {
+			c if c == PF_Cmd_GLOBAL_SETUP => {
+				(*out_data).out_flags2 = (PF_OutFlag2_SUPPORTS_SMART_RENDER | PF_OutFlag2_SUPPORTS_GPU_RENDER_F32) as _;
+			}
+			c if c == PF_Cmd_PARAMS_SETUP => {
+				let mut matte: PF_ParamDef = std::mem::zeroed();
+				matte.param_type = PF_Param_LAYER as PF_ParamType;
+				set_name(&mut matte, "Matte");
+				matte.u.ld.dephault = PF_LayerDefault_NONE as A_long;
+				add(in_data, matte);
+				(*out_data).num_params = 2;
+			}
+			c if c == PF_Cmd_RENDER => {
+				let d = &*in_data;
+				let mut def: PF_ParamDef = std::mem::zeroed();
+				let checkout = d.inter.checkout_param.unwrap();
+				let checkin = d.inter.checkin_param.unwrap();
+				assert_eq!(
+					checkout(
+						d.effect_ref,
+						MATTE as _,
+						d.current_time,
+						d.time_step,
+						d.time_scale,
+						&mut def
+					),
+					PF_Err_NONE as PF_Err
+				);
+				let layer = def.u.ld;
+				let matte = (!layer.data.is_null()).then(|| {
+					let p = *layer.data.cast::<PF_Pixel8>();
+					(layer.width, layer.height, [p.alpha, p.red, p.green, p.blue])
+				});
+				checkin(d.effect_ref, &mut def);
+				SEEN.set(Some(Seen {
+					downsample_x: (d.downsample_x.num, d.downsample_x.den),
+					downsample_y: (d.downsample_y.num, d.downsample_y.den),
+					size: (d.width, d.height),
+					matte,
+				}));
+			}
+			_ => {}
+		}
+	}
+	PF_Err_NONE as PF_Err
+}
+
+fn load_layered() -> *mut AexloInstance {
+	let mut opts: AexloLoadOptions = unsafe { std::mem::zeroed() };
+	opts.struct_size = size_of::<AexloLoadOptions>() as u32;
+	opts.width = 8;
+	opts.height = 6;
+	let mut fx = ptr::null_mut();
+	let status = unsafe { aexlo_load_entry(Some(layered), &opts, &mut fx) };
+	assert_eq!(status, AEXLO_OK, "{}", last_error());
+	fx
+}
+
+fn render_seen(fx: *mut AexloInstance) -> Seen {
+	SEEN.set(None);
+	assert_eq!(
+		unsafe { aexlo_render(fx, AEXLO_RENDER_LEGACY) },
+		AEXLO_OK,
+		"{}",
+		last_error()
+	);
+	SEEN.get().expect("the plugin rendered")
+}
+
+#[test]
+fn reports_the_render_paths_the_plugin_declared() {
+	let gpu_allowed = std::env::var_os("AEXLO_DISABLE_GPU").is_none();
+	for (fx, smart, gpu) in [(load(None), false, false), (load_layered(), true, gpu_allowed)] {
+		unsafe {
+			let mut out = !smart;
+			assert_eq!(aexlo_supports_smart_render(fx, &mut out), AEXLO_OK);
+			assert_eq!(out, smart);
+			let mut out = !gpu;
+			assert_eq!(aexlo_supports_gpu(fx, &mut out), AEXLO_OK);
+			assert_eq!(out, gpu);
+			assert_eq!(aexlo_supports_gpu(fx, ptr::null_mut()), AEXLO_ERR_INVALID_ARGUMENT);
+			assert_eq!(aexlo_free(fx), AEXLO_OK);
+		}
+	}
+	let mut out = false;
+	assert_eq!(
+		unsafe { aexlo_supports_smart_render(ptr::null(), &mut out) },
+		AEXLO_ERR_INVALID_ARGUMENT
+	);
+}
+
+#[test]
+fn reports_the_input_size_and_depth() {
+	let fx = load_layered();
+	unsafe {
+		let (mut w, mut h, mut depth) = (0, 0, 0);
+		assert_eq!(aexlo_input_info(fx, &mut w, &mut h, &mut depth), AEXLO_OK);
+		assert_eq!((w, h, depth), (8, 6, AEXLO_DEPTH_U8), "the size from the load options");
+
+		let mut pixels = vec![0f32; 3 * 2 * 4];
+		let input = AexloImage {
+			width: 3,
+			height: 2,
+			depth: AEXLO_DEPTH_F32,
+			order: AEXLO_ORDER_RGBA,
+			row_bytes: 0,
+			data: pixels.as_mut_ptr().cast(),
+		};
+		assert_eq!(aexlo_set_input(fx, &input), AEXLO_OK, "{}", last_error());
+		assert_eq!(aexlo_input_info(fx, &mut w, ptr::null_mut(), &mut depth), AEXLO_OK);
+		assert_eq!((w, depth), (3, AEXLO_DEPTH_F32));
+		assert_eq!(
+			aexlo_input_info(ptr::null(), &mut w, &mut h, &mut depth),
+			AEXLO_ERR_INVALID_ARGUMENT
+		);
+		assert_eq!(aexlo_free(fx), AEXLO_OK);
+	}
+}
+
+#[test]
+fn downsample_reaches_the_plugin() {
+	let fx = load_layered();
+	unsafe {
+		let full = render_seen(fx);
+		assert_eq!((full.downsample_x, full.downsample_y), ((1, 1), (1, 1)));
+		assert_eq!(full.size, (8, 6));
+
+		let half = AexloDownsample { num: 1, den: 2 };
+		assert_eq!(aexlo_set_downsample(fx, half, half), AEXLO_OK, "{}", last_error());
+		let seen = render_seen(fx);
+		assert_eq!((seen.downsample_x, seen.downsample_y), ((1, 2), (1, 2)));
+		assert_eq!(seen.size, (16, 12), "the 8x6 input at full resolution");
+
+		for bad in [AexloDownsample { num: 0, den: 2 }, AexloDownsample { num: 3, den: 2 }] {
+			assert_eq!(aexlo_set_downsample(fx, half, bad), AEXLO_ERR_INVALID_ARGUMENT);
+			assert!(last_error().contains("downsample y"), "{}", last_error());
+		}
+		assert_eq!(render_seen(fx).downsample_x, (1, 2), "a refused factor changes nothing");
+
+		assert_eq!(
+			aexlo_set_downsample(ptr::null_mut(), half, half),
+			AEXLO_ERR_INVALID_ARGUMENT
+		);
+		assert_eq!(aexlo_free(fx), AEXLO_OK);
+	}
+}
+
+#[test]
+fn a_layer_parameter_links_and_unlinks() {
+	let fx = load_layered();
+	unsafe {
+		assert_eq!(render_seen(fx).matte, None, "no layer is linked at first");
+
+		let mut pixels: Vec<u8> = [10, 20, 30, 255].repeat(4 * 3);
+		let matte = AexloImage {
+			width: 4,
+			height: 3,
+			depth: AEXLO_DEPTH_U8,
+			order: AEXLO_ORDER_RGBA,
+			row_bytes: 0,
+			data: pixels.as_mut_ptr().cast(),
+		};
+		assert_eq!(aexlo_set_layer_param(fx, MATTE, &matte), AEXLO_OK, "{}", last_error());
+		assert_eq!(
+			render_seen(fx).matte,
+			Some((4, 3, [255, 10, 20, 30])),
+			"in the plugin's ARGB"
+		);
+
+		assert_eq!(aexlo_clear_layer_param(fx, MATTE), AEXLO_OK, "{}", last_error());
+		assert_eq!(render_seen(fx).matte, None);
+		assert_eq!(
+			aexlo_clear_layer_param(fx, MATTE),
+			AEXLO_OK,
+			"unlinking twice is harmless"
+		);
+
+		// Index 0 is the input layer, and 2 is past the parameters.
+		assert_eq!(aexlo_set_layer_param(fx, 0, &matte), AEXLO_ERR_PARAM);
+		assert_eq!(aexlo_set_layer_param(fx, 2, &matte), AEXLO_ERR_PARAM);
+		assert_eq!(aexlo_clear_layer_param(fx, 2), AEXLO_ERR_PARAM);
+		assert_eq!(
+			aexlo_set_layer_param(fx, MATTE, ptr::null()),
+			AEXLO_ERR_INVALID_ARGUMENT
+		);
+		let empty = AexloImage { width: 0, ..matte };
+		assert_eq!(aexlo_set_layer_param(fx, MATTE, &empty), AEXLO_ERR_LAYER);
+		assert_eq!(aexlo_free(fx), AEXLO_OK);
+	}
+
+	// A parameter that is not a layer.
+	let fx = load(None);
+	let mut pixels = [0u8; 4];
+	let one = AexloImage {
+		width: 1,
+		height: 1,
+		depth: AEXLO_DEPTH_U8,
+		order: AEXLO_ORDER_RGBA,
+		row_bytes: 0,
+		data: pixels.as_mut_ptr().cast(),
+	};
+	unsafe {
+		assert_eq!(aexlo_set_layer_param(fx, AMOUNT, &one), AEXLO_ERR_PARAM);
+		assert_eq!(aexlo_clear_layer_param(fx, AMOUNT), AEXLO_ERR_PARAM);
+		assert_eq!(aexlo_free(fx), AEXLO_OK);
+	}
+}

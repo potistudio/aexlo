@@ -63,6 +63,12 @@ plugin renders or returns.
 
 ### Added
 
+- `PluginInstance::set_downsample` tells the plugin the frame renders at a
+  fraction of full resolution, in `in_data.downsample_x` and `downsample_y`,
+  as After Effects does at Half resolution; `Downsample` holds one axis's
+  factor and `downsample` gives them back. `in_data.width` and `height` then
+  report the input scaled back up to full resolution, as the SDK guide
+  describes them. Plugins still start at `1 / 1`.
 - `Loader::keep_loaded` keeps the plugin's binary loaded after the instance
   is dropped, until the process ends, as After Effects does. A plugin whose
   threads outlive `PF_Cmd_GLOBAL_SETDOWN`, such as a Rust plugin's rayon

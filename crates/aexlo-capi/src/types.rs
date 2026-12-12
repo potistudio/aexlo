@@ -91,6 +91,19 @@ pub struct AexloTime {
 	pub scale: u32,
 }
 
+/// The share of the full-resolution pixels a frame keeps along one axis,
+/// `num / den`, as `PF_InData.downsample_x` and `downsample_y` give it. After
+/// Effects' Half resolution is `{ 1, 2 }`, full resolution `{ 1, 1 }`.
+/// `num` must be positive and at most `den`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AexloDownsample {
+	/// The numerator.
+	pub num: u32,
+	/// The denominator.
+	pub den: u32,
+}
+
 /// An image in memory owned by the caller. aexlo reads it, or writes into it,
 /// only during the call it is passed to.
 #[repr(C)]

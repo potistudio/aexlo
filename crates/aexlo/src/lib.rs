@@ -95,6 +95,7 @@
 
 mod animation;
 mod core;
+mod downsample;
 mod flags;
 mod gpu;
 mod host;
@@ -116,6 +117,7 @@ mod utils;
 pub(crate) mod suites;
 
 pub use core::error::{AexloError, Result};
+pub use downsample::Downsample;
 pub use instance::{CustomControlEvent, CustomControlImage, InstanceState, Loader, PluginInstance, RenderPath};
 pub use time::Time;
 

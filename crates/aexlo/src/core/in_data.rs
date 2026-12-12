@@ -176,6 +176,25 @@ impl RenderContext {
 		A_long::try_from(total).unwrap_or(A_long::MAX)
 	}
 
+	/// Tell the plugin the frame renders at `x` and `y` of full resolution.
+	pub fn set_downsample(&mut self, x: crate::Downsample, y: crate::Downsample) {
+		let scale = |d: crate::Downsample| PF_RationalScale {
+			num: d.num() as A_long,
+			den: d.den() as A_u_long,
+		};
+		self.downsample_x = scale(x);
+		self.downsample_y = scale(y);
+	}
+
+	/// The factors set by [`Self::set_downsample`].
+	pub fn downsample(&self) -> (crate::Downsample, crate::Downsample) {
+		let factor = |s: PF_RationalScale| {
+			// Only `set_downsample` writes the factors, and it takes `Downsample`s.
+			crate::Downsample::new(s.num as u32, s.den).expect("the render context holds a valid downsample")
+		};
+		(factor(self.downsample_x), factor(self.downsample_y))
+	}
+
 	/// Set the frame size and cover it entirely with `extent_hint`.
 	pub fn set_size(&mut self, width: i32, height: i32) {
 		self.width = width;
@@ -199,6 +218,17 @@ pub(crate) struct CallBindings {
 	pub num_params: A_long,
 }
 
+/// The full-resolution length of `pixels` downsampled by `scale`, rounded to
+/// the nearest pixel.
+fn full_resolution(pixels: A_long, scale: PF_RationalScale) -> A_long {
+	if scale.num == scale.den as A_long {
+		return pixels;
+	}
+	let num = i64::from(scale.num).max(1);
+	let full = (i64::from(pixels) * i64::from(scale.den) + num / 2) / num;
+	A_long::try_from(full).unwrap_or(A_long::MAX)
+}
+
 /// Assemble the `PF_InData` handed to the plugin for one command.
 pub(crate) fn compose(
 	host: &HostInfo,
@@ -218,8 +248,10 @@ pub(crate) fn compose(
 	in_data.global_data = effect.global_data;
 	in_data.sequence_data = effect.sequence_data;
 
-	in_data.width = render.width;
-	in_data.height = render.height;
+	// The source layer at full resolution: the SDK guide lists these as not
+	// affected by downsampling, unlike the layers' own sizes.
+	in_data.width = full_resolution(render.width, render.downsample_x);
+	in_data.height = full_resolution(render.height, render.downsample_y);
 	in_data.extent_hint = render.extent_hint;
 	in_data.current_time = render.current_time;
 	in_data.time_step = render.time_step;
@@ -263,5 +295,41 @@ mod tests {
 		assert_eq!(total_time(&render), COMP_DURATION_SECONDS * 24000);
 		render.set_time(0, 1, A_long::MAX as A_u_long);
 		assert_eq!(total_time(&render), A_long::MAX, "saturates rather than wrapping");
+	}
+
+	#[test]
+	fn downsample_reaches_in_data_and_keeps_the_full_resolution_size() {
+		let host = HostInfo::new(crate::host::interact::create_interact_callbacks());
+		let in_data = |render: &RenderContext| {
+			let bindings = CallBindings {
+				effect_ref: null_mut(),
+				utils: null_mut(),
+				pica: null_mut(),
+				num_params: 1,
+			};
+			compose(&host, &EffectState::default(), render, bindings)
+		};
+		let mut render = RenderContext::default();
+		render.set_size(961, 540);
+		let full = in_data(&render);
+		assert_eq!((full.downsample_x.num, full.downsample_x.den), (1, 1));
+		assert_eq!((full.width, full.height), (961, 540));
+
+		let half = crate::Downsample::new(1, 2).unwrap();
+		let third = crate::Downsample::new(1, 3).unwrap();
+		render.set_downsample(half, third);
+		assert_eq!(render.downsample(), (half, third));
+		let reduced = in_data(&render);
+		assert_eq!((reduced.downsample_x.num, reduced.downsample_x.den), (1, 2));
+		assert_eq!((reduced.downsample_y.num, reduced.downsample_y.den), (1, 3));
+		assert_eq!(
+			(reduced.width, reduced.height),
+			(1922, 1620),
+			"the source layer at full resolution"
+		);
+		assert_eq!(reduced.extent_hint.right, 961, "the extent stays in the frame's pixels");
+
+		render.set_downsample(crate::Downsample::new(2, 3).unwrap(), crate::Downsample::FULL);
+		assert_eq!(in_data(&render).width, 1442, "961 * 3 / 2, rounded");
 	}
 }
