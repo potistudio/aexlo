@@ -1,0 +1,21 @@
+[package]
+name = "aexlo-capi"
+description = "C API for aexlo: load and render After Effects plugins from any language with a C FFI."
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+authors = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+publish = false
+
+[lib]
+name = "aexlo_capi"
+# `rlib` lets this crate's own Rust tests call the exported functions.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+aexlo = { workspace = true }
+
+[dev-dependencies]
+cbindgen = { version = "0.28.0", default-features = false }
