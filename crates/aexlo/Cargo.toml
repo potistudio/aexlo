@@ -12,13 +12,14 @@ categories = ["emulators", "graphics", "multimedia::video", "development-tools::
 readme = "../../README.md"
 
 # After Effects plugins only exist for Windows and macOS, and docs.rs builds
-# every listed target on Linux. The Windows target cannot build the SEH shim
-# (`src/seh_call.cpp` includes <windows.h>, which the MSVC SDK provides and
-# docs.rs does not), and Linux has no SDK bindings, so the docs are the macOS
-# build.
+# every listed target on a Linux host. The Windows target is cross-compiled
+# there, so `build.rs` skips the SEH shim (`src/seh_call.cpp`, which includes
+# <windows.h>) when `DOCS_RS` is set; `cargo doc` does not link. Linux is not
+# listed because plugins cannot be loaded in a Linux process (see
+# `docs/wine.md`); the macOS build is the one docs.rs shows by default.
 [package.metadata.docs.rs]
 all-features = true
-targets = ["aarch64-apple-darwin"]
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 default-target = "aarch64-apple-darwin"
 
 [features]
