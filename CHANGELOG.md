@@ -7,6 +7,8 @@ may break the API, and every breaking change is listed below.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
 ### Changed (breaking)
 
 No public item was removed, but these can break a build or change what a
@@ -57,12 +59,44 @@ plugin renders or returns.
     the source, and reads every world as 8 bpc, as After Effects does.
 - PF World Transform and the legacy callbacks of the same names but
   `composite_rect` refuse worlds of two depths in one call, and worlds whose
-  depth cannot be told, and report it. `copy` used to move raw bytes between them: AEPixelSorter2's
-  legacy path at 16 and 32 bpc now fails where it drew a scrambled picture
-  (its smart path is unaffected).
+  depth cannot be told, and report it. `copy` used to move raw bytes between
+  them: AEPixelSorter2's legacy path at 16 and 32 bpc now fails where it drew
+  a scrambled picture (its smart path is unaffected).
 
 ### Added
 
+- A C API: `crates/aexlo-capi` builds aexlo as a shared and a static library
+  with a header, `include/aexlo.h`, so programs in any language with a C FFI
+  can load a plugin, read and set its parameters, link images to its layer
+  parameters, hand it an input image, tell it the downsample factor, render a
+  frame at a depth the plugin supports, cancel the render or follow its
+  progress through `PF_ABORT` and `PF_PROGRESS`, and read the output at any
+  depth.
+  `AEXLO_ABI_VERSION` is 1. It is built from the repository, not published
+  to crates.io; see `docs/capi.md`.
+- `aexlo-bridge` drives plugins hosted in another process, such as Windows
+  plugins under Wine from a Linux program: its server, built for Windows,
+  hosts them with aexlo, and `Bridge` and `RemoteInstance` mirror
+  `PluginInstance`. Frames go through shared memory instead of the pipe. It
+  covers loading, parameters, the input layer, the render size, the time and
+  rendering; see `docs/wine.md`. It is not published to crates.io.
+- A `serde` feature, off by default: `ParamValue`, `ParamKind`,
+  `PixelDepthKind` and `Time` derive `Serialize` and `Deserialize`.
+  Deserializing a `Time` keeps `Time::new`'s check.
+- `PluginInstance::set_gpu_readback(false)` skips copying a GPU render back
+  into the CPU output layer, while still waiting for the GPU to finish, and
+  `PluginInstance::sync_gpu_output` makes that copy later.
+  `PluginInstance::gpu_readback` says which is set; readback is on by
+  default.
+- `PluginInstance::set_downsample` tells the plugin the frame renders at a
+  fraction of full resolution, in `in_data.downsample_x` and `downsample_y`,
+  as After Effects does at Half resolution; `Downsample` holds one axis's
+  factor and `downsample` gives them back. `in_data.width` and `height` then
+  report the input scaled back up to full resolution, as the SDK guide
+  describes them. Plugins still start at `1 / 1`.
+- `PluginInstance::effect_ref` is the `PF_ProgPtr` the plugin sees, the
+  `effect` that `AppHost` methods such as `abort_requested` receive, so a
+  host can tell which instance asks.
 - `Loader::keep_loaded` keeps the plugin's binary loaded after the instance
   is dropped, until the process ends, as After Effects does. A plugin whose
   threads outlive `PF_Cmd_GLOBAL_SETDOWN`, such as a Rust plugin's rayon
@@ -176,6 +210,10 @@ plugin renders or returns.
   since its last response, the next request goes to a new worker instead of
   ending the run with exit 3 (`writing to the worker: The pipe is being
   closed.`).
+- Under Wine, a plugin that crashes a worker ends it, so `aexlo compat` and
+  the other worker commands report a `crash` as they do on Windows. The crash
+  opened winedbg's dialog instead and kept the worker alive, so the scenario
+  timed out and the run waited until the dialog was closed.
 - `iterate_generic` and `AEGP_IterateGeneric` run the callback once per
   thread, matching `AEGP_GetNumThreads`, when a plugin passes
   `PF_Iterations_ONCE_PER_PROCESSOR` (-1). Before, the negative count skipped
@@ -260,9 +298,9 @@ plugin renders or returns.
   `PF_Cmd_SMART_RENDER`.
 - The stream value of a layer parameter (`AEGP_GetNewStreamValue`) names the
   layer when one is linked: without a project, the id `AEGP_GetLayerID` gives
-  the effect's layer, and 0 only for "None". It was always 0, so Furikake, which looks
-  a linked Z buffer or occlusion layer up by that id for its transform,
-  failed its smart pre-render.
+  the effect's layer, and 0 only for "None". It was always 0, so Furikake,
+  which looks a linked Z buffer or occlusion layer up by that id for its
+  transform, failed its smart pre-render.
 - `PF_Event_DRAG` hands the plugin back the `continue_refcon` that its click
   (or the drag before it) left, as After Effects does, instead of zeros.
   Curve editors that keep the point being dragged there, such as Falloff's
@@ -444,7 +482,8 @@ and legacy paths. See the README for which SDK suites are implemented.
   `PF_Err_INTERNAL_STRUCT_DAMAGED`. An access violation crashes the process
   as on macOS instead of being reported as a failed command.
 
-[Unreleased]: https://github.com/potistudio/aexlo/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/potistudio/aexlo/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/potistudio/aexlo/releases/tag/v0.4.0
 [0.3.0]: https://github.com/potistudio/aexlo/releases/tag/v0.3.0
 [0.2.0]: https://github.com/potistudio/aexlo/releases/tag/v0.2.0
 [0.1.0]: https://github.com/potistudio/aexlo/releases/tag/v0.1.0

@@ -184,6 +184,16 @@ typedef struct AexloImage {
   void *data;
 } AexloImage;
 
+// Asked by `PF_ABORT` whether the render should stop, for
+// `aexlo_set_abort_callback`. Return `true` to cancel it. `user_data` is the
+// pointer given with the callback.
+typedef bool (*AexloAbortFn)(void *user_data);
+
+// Told by `PF_PROGRESS` how far the render is, `current` out of `total`, for
+// `aexlo_set_progress_callback`. Return `true` to cancel the render.
+// `user_data` is the pointer given with the callback.
+typedef bool (*AexloProgressFn)(void *user_data, int32_t current, int32_t total);
+
 // A time, as After Effects passes it to a plugin: `value / scale` seconds,
 // in a comp whose frames last `step / scale` seconds. `step` and `scale`
 // must be positive. Frame `n` at 30 fps is `{ n, 1, 30 }`.
@@ -195,6 +205,17 @@ typedef struct AexloTime {
   // Units per second.
   uint32_t scale;
 } AexloTime;
+
+// The share of the full-resolution pixels a frame keeps along one axis,
+// `num / den`, as `PF_InData.downsample_x` and `downsample_y` give it. After
+// Effects' Half resolution is `{ 1, 2 }`, full resolution `{ 1, 1 }`.
+// `num` must be positive and at most `den`.
+typedef struct AexloDownsample {
+  // The numerator.
+  uint32_t num;
+  // The denominator.
+  uint32_t den;
+} AexloDownsample;
 
 // Which commands render a frame.
 typedef int32_t AexloRenderPath;
@@ -466,6 +487,56 @@ AexloStatus aexlo_set_param(struct AexloInstance *fx,
                             size_t index,
                             const struct AexloParamValue *value);
 
+// Link the layer parameter at `index` to a copy of `image`, up to
+// `AEXLO_MAX_SIZE` on each side: the layer the plugin reads through
+// `PF_CHECKOUT_PARAM` and smart-render layer checkouts. Index 0, the input
+// layer, is set with `aexlo_set_input` instead. The plugin reads the layer at
+// the depth it is given, so pass it at the input's depth.
+//
+// # Safety
+// `fx` a live instance or NULL; `image` as for `aexlo_set_input`.
+AexloStatus aexlo_set_layer_param(struct AexloInstance *fx,
+                                  size_t index,
+                                  const struct AexloImage *image);
+
+// Unlink the layer parameter at `index`, as when its popup in After Effects
+// is set to "None". Unlinking a parameter that has no layer does nothing.
+//
+// # Safety
+// `fx` a live instance or NULL.
+AexloStatus aexlo_clear_layer_param(struct AexloInstance *fx, size_t index);
+
+// Set the function `PF_ABORT` asks whether the render should stop, as After
+// Effects asks whether the user cancelled. When it returns `true`, the
+// plugin's `PF_ABORT` call gets `PF_Interrupt_CANCEL`; a plugin that passes
+// it on ends the render, and `aexlo_render` returns `AEXLO_ERR_CANCELLED`.
+// Only plugins that poll `PF_ABORT` can be stopped this way. NULL removes
+// the callback, and the render is never asked to stop.
+//
+// The plugin calls it from any of its threads, during any command, so it
+// must be safe to call from several threads at once, must return quickly,
+// and must not call `aexlo_*` functions on the instance. It must not unwind
+// (a C++ exception) into aexlo.
+//
+// # Safety
+// `fx` a live instance or NULL. `callback` NULL or a function safe to call with
+// `user_data` as described, until the instance is freed or the callback is
+// replaced.
+AexloStatus aexlo_set_abort_callback(struct AexloInstance *fx,
+                                     AexloAbortFn callback,
+                                     void *user_data);
+
+// Set the function `PF_PROGRESS` reports the render's progress to,
+// `current` out of `total`. When it returns `true`, the render is cancelled
+// as with `aexlo_set_abort_callback`. NULL removes the callback. It is
+// called as the abort callback is, under the same rules.
+//
+// # Safety
+// As for `aexlo_set_abort_callback`.
+AexloStatus aexlo_set_progress_callback(struct AexloInstance *fx,
+                                        AexloProgressFn callback,
+                                        void *user_data);
+
 // Whether the plugin renders at `depth`, one of `AEXLO_DEPTH_*`: 8 bpc always,
 // 16 bpc when the plugin declared `PF_OutFlag_DEEP_COLOR_AWARE`, 32 bpc when
 // it declared `PF_OutFlag2_FLOAT_COLOR_AWARE`. Check it before
@@ -474,6 +545,23 @@ AexloStatus aexlo_set_param(struct AexloInstance *fx,
 // # Safety
 // `fx` a live instance or NULL; `out` NULL or writable.
 AexloStatus aexlo_supports_depth(const struct AexloInstance *fx, AexloDepth depth, bool *out);
+
+// Whether the plugin renders on the GPU: it declared
+// `PF_OutFlag2_SUPPORTS_GPU_RENDER_F32`, and the `AEXLO_DISABLE_GPU`
+// environment variable is not set. `AEXLO_RENDER_AUTO` tries the GPU path
+// first when this is true. Whether a GPU device is there shows only when
+// that path runs.
+//
+// # Safety
+// `fx` a live instance or NULL; `out` NULL or writable.
+AexloStatus aexlo_supports_gpu(const struct AexloInstance *fx, bool *out);
+
+// Whether the plugin renders through smart render
+// (`PF_OutFlag2_SUPPORTS_SMART_RENDER`), which `AEXLO_RENDER_SMART` needs.
+//
+// # Safety
+// `fx` a live instance or NULL; `out` NULL or writable.
+AexloStatus aexlo_supports_smart_render(const struct AexloInstance *fx, bool *out);
 
 // Set the input layer to a copy of `image`, up to `AEXLO_MAX_SIZE` on each
 // side. Its depth becomes the depth of the render; check
@@ -487,6 +575,16 @@ AexloStatus aexlo_supports_depth(const struct AexloInstance *fx, AexloDepth dept
 // channel` when `row_bytes` is 0).
 AexloStatus aexlo_set_input(struct AexloInstance *fx, const struct AexloImage *image);
 
+// The size and depth of the input layer: the size from `AexloLoadOptions`
+// until `aexlo_set_input` sets one. Any of the pointers may be NULL.
+//
+// # Safety
+// `fx` a live instance or NULL; each pointer NULL or writable.
+AexloStatus aexlo_input_info(const struct AexloInstance *fx,
+                             uint32_t *width,
+                             uint32_t *height,
+                             AexloDepth *depth);
+
 // Set the size of the output frame, up to `AEXLO_MAX_SIZE` on each side.
 //
 // # Safety
@@ -498,6 +596,22 @@ AexloStatus aexlo_set_output_size(struct AexloInstance *fx, uint32_t width, uint
 // # Safety
 // `fx` a live instance or NULL.
 AexloStatus aexlo_set_time(struct AexloInstance *fx, struct AexloTime time);
+
+// Tell the plugin the next frames render at `x` and `y` of full resolution
+// (`PF_InData.downsample_x` and `downsample_y`), as After Effects does at
+// Half resolution with `{ 1, 2 }`. Plugins start at `{ 1, 1 }`.
+//
+// This only reports the factor: set an input and an output of the reduced
+// size yourself. `PF_InData.width` and `height` then report the input
+// scaled back up to full resolution, as the SDK describes them. Parameter
+// values are passed as they are set: a point stays in the coordinates it was
+// given in.
+//
+// # Safety
+// `fx` a live instance or NULL.
+AexloStatus aexlo_set_downsample(struct AexloInstance *fx,
+                                 struct AexloDownsample x,
+                                 struct AexloDownsample y);
 
 // Render a frame along `path`, one of `AEXLO_RENDER_*`.
 //

@@ -91,6 +91,19 @@ pub struct AexloTime {
 	pub scale: u32,
 }
 
+/// The share of the full-resolution pixels a frame keeps along one axis,
+/// `num / den`, as `PF_InData.downsample_x` and `downsample_y` give it. After
+/// Effects' Half resolution is `{ 1, 2 }`, full resolution `{ 1, 1 }`.
+/// `num` must be positive and at most `den`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AexloDownsample {
+	/// The numerator.
+	pub num: u32,
+	/// The denominator.
+	pub den: u32,
+}
+
 /// An image in memory owned by the caller. aexlo reads it, or writes into it,
 /// only during the call it is passed to.
 #[repr(C)]
@@ -265,6 +278,16 @@ pub type AexloEntryPoint = Option<
 		extra: *mut c_void,
 	) -> i32,
 >;
+
+/// Asked by `PF_ABORT` whether the render should stop, for
+/// `aexlo_set_abort_callback`. Return `true` to cancel it. `user_data` is the
+/// pointer given with the callback.
+pub type AexloAbortFn = Option<unsafe extern "C" fn(user_data: *mut c_void) -> bool>;
+
+/// Told by `PF_PROGRESS` how far the render is, `current` out of `total`, for
+/// `aexlo_set_progress_callback`. Return `true` to cancel the render.
+/// `user_data` is the pointer given with the callback.
+pub type AexloProgressFn = Option<unsafe extern "C" fn(user_data: *mut c_void, current: i32, total: i32) -> bool>;
 
 #[cfg(test)]
 mod tests {
