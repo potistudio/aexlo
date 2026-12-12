@@ -102,10 +102,12 @@ void print_value(const AexloParamValue &value) {
 
 void list_params(AexloInstance *fx) {
   std::size_t count = 0;
+
   if (aexlo_param_count(fx, &count) != AEXLO_OK) {
     report("param_count");
     return;
   }
+
   for (std::size_t i = 1; i < count; ++i) {
     const auto name = query_string([&](char *buf, std::size_t cap, std::size_t *len) {
       return aexlo_param_name(fx, i, buf, cap, len);

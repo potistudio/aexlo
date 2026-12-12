@@ -4,7 +4,6 @@ description = "Drive After Effects plugins hosted by aexlo in another process, s
 version = { workspace = true }
 edition = { workspace = true }
 rust-version = { workspace = true }
-authors = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
 publish = false

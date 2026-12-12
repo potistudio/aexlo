@@ -5,7 +5,6 @@ edition = { workspace = true }
 rust-version = { workspace = true }
 
 description = "Load and run After Effects plugins outside of After Effects."
-authors = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
 keywords = ["after-effects", "graphics", "emulator"]
@@ -41,8 +40,8 @@ rayon = "1.12.0"
 serde = { workspace = true, optional = true }
 thiserror = "2.0.18"
 tiny-skia = { version = "0.11.4", default-features = false, features = [
-	"std",
-	"simd",
+  "std",
+  "simd",
 ] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
@@ -61,8 +60,8 @@ objc = "0.2.7"
 # `cuda-12040` pin selects a conservative driver-API binding set (R550+).
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 cudarc = { version = "0.19.8", default-features = false, features = [
-	"std",
-	"driver",
-	"dynamic-loading",
-	"cuda-12040",
+  "std",
+  "driver",
+  "dynamic-loading",
+  "cuda-12040",
 ] }

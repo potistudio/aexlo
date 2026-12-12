@@ -4,7 +4,6 @@ version = { workspace = true }
 edition = { workspace = true }
 rust-version = { workspace = true }
 description = "Development demo using aexlo"
-authors = { workspace = true }
 license = { workspace = true }
 publish = false
 
@@ -26,7 +25,12 @@ aexlo-test = { workspace = true }
 
 # `ae::define_effect!` expands to cfgs and patterns this crate does not own.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(catch_panics)', 'cfg(does_dialog)', 'cfg(threaded_rendering)', 'cfg(with_premiere)'] }
+unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(catch_panics)',
+  'cfg(does_dialog)',
+  'cfg(threaded_rendering)',
+  'cfg(with_premiere)',
+] }
 
 [lints.clippy]
 drop_non_drop = "allow"

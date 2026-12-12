@@ -1,6 +1,6 @@
 {
-	"cSpell.words": [
-		"aexlo",
-	],
-	"rust-analyzer.cargo.features": "all",
+  "cSpell.words": [
+    "aexlo",
+  ],
+  "rust-analyzer.cargo.features": "all",
 }
