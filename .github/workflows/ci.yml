@@ -57,8 +57,8 @@ jobs:
       - name: package (aexlo)
         run: cargo package -p aexlo --locked --no-verify
 
-  # The C API's header and example are C, which no Rust test compiles. Build
-  # them here; one platform is enough, as the header is platform-neutral.
+  # The C API's header and examples are C/C++, which no Rust test compiles.
+  # Build them here; one platform is enough, as the header is platform-neutral.
   c-api:
     name: C API
     runs-on: macos-latest
@@ -79,7 +79,10 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
             -x c++ -I crates/aexlo-capi/include -c "$RUNNER_TEMP/aexlo_header.c" -o "$RUNNER_TEMP/header_cpp.o"
 
-      - name: example compiles and links
+      - name: examples compile and link
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -I crates/aexlo-capi/include \
-            crates/aexlo-capi/examples/render.c -L target/debug -laexlo_capi -o "$RUNNER_TEMP/render"
+          for src in crates/aexlo-capi/examples/*.cpp; do
+            c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
+              -I crates/aexlo-capi/include "$src" -L target/debug -laexlo_capi \
+              -o "$RUNNER_TEMP/$(basename "$src" .cpp)"
+          done

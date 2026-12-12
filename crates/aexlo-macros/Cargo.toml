@@ -3,7 +3,6 @@ name = "aexlo-macros"
 description = "Attribute macros for aexlo (e.g. #[aexlo_test::preview])."
 version = { workspace = true }
 license = { workspace = true }
-authors = { workspace = true }
 repository = { workspace = true }
 # Only `aexlo` is published; the tooling is used from git.
 publish = false

@@ -4,7 +4,6 @@ description = "The dev-dependency for testing After Effects plugins with aexlo: 
 version = { workspace = true }
 edition = { workspace = true }
 rust-version = { workspace = true }
-authors = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
 # Only `aexlo` is published; the tooling is used from git.
