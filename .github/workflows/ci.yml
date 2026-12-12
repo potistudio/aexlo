@@ -79,7 +79,10 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
             -x c++ -I crates/aexlo-capi/include -c "$RUNNER_TEMP/aexlo_header.c" -o "$RUNNER_TEMP/header_cpp.o"
 
-      - name: example compiles and links
+      - name: examples compile and link
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -I crates/aexlo-capi/include \
-            crates/aexlo-capi/examples/render.c -L target/debug -laexlo_capi -o "$RUNNER_TEMP/render"
+          for src in crates/aexlo-capi/examples/*.c; do
+            cc -std=c11 -Wall -Wextra -Werror -I crates/aexlo-capi/include \
+              "$src" -L target/debug -laexlo_capi \
+              -o "$RUNNER_TEMP/$(basename "$src" .c)"
+          done

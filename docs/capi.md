@@ -37,7 +37,10 @@ cargo rustc -p aexlo-capi --crate-type staticlib -- --print native-static-libs
 
 [`crates/aexlo-capi/examples/render.c`](../crates/aexlo-capi/examples/render.c)
 loads a plugin, lists its parameters, renders a frame, and saves the result
-as a PPM image. On Windows, build and run it like this:
+as a PPM image. [`crates/aexlo-capi/examples/apply.c`](../crates/aexlo-capi/examples/apply.c)
+reads a PPM image into the plugin's input layer, renders it, and saves the
+result; use it for effects that work on their input. Build the examples the
+same way. On Windows, build and run `render.c` like this:
 
 ```sh
 cargo build -p aexlo-capi
@@ -54,6 +57,15 @@ cargo build -p aexlo-capi
 clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
   -L target/debug -laexlo_capi -o render
 DYLD_LIBRARY_PATH=target/debug ./render fixtures/plugins/macos/FillColor.plugin out.ppm
+```
+
+On macOS, `apply.c` takes an input image as well as the output:
+
+```sh
+clang crates/aexlo-capi/examples/apply.c -I crates/aexlo-capi/include \
+  -L target/debug -laexlo_capi -o apply
+DYLD_LIBRARY_PATH=target/debug ./apply \
+  fixtures/plugins/macos/AOD_ColorChange.plugin in.ppm out.ppm
 ```
 
 The header is valid C99 and C++17. In C++, `= {0}` draws

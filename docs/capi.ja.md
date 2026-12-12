@@ -32,7 +32,7 @@ cargo rustc -p aexlo-capi --crate-type staticlib -- --print native-static-libs
 
 ## 2. 使用例
 
-[`crates/aexlo-capi/examples/render.c`](../crates/aexlo-capi/examples/render.c) は、プラグインを読み込んでパラメータを一覧表示し、1 フレームを描画して PPM 画像として保存するサンプルです。Windows では次の手順でビルドして実行できます。
+[`crates/aexlo-capi/examples/render.c`](../crates/aexlo-capi/examples/render.c) は、プラグインを読み込んでパラメータを一覧表示し、1 フレームを描画して PPM 画像として保存するサンプルです。[`crates/aexlo-capi/examples/apply.c`](../crates/aexlo-capi/examples/apply.c) は、PPM 画像をプラグインの入力レイヤに渡して描画し、結果を保存します。入力レイヤを処理するエフェクトにはこちらを使ってください。どちらもビルド方法は同じです。Windows では `render.c` を次の手順でビルドして実行できます。
 
 ```sh
 cargo build -p aexlo-capi
@@ -49,6 +49,15 @@ cargo build -p aexlo-capi
 clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
   -L target/debug -laexlo_capi -o render
 DYLD_LIBRARY_PATH=target/debug ./render fixtures/plugins/macos/FillColor.plugin out.ppm
+```
+
+macOS では、`apply.c` は出力に加えて入力画像を取ります。
+
+```sh
+clang crates/aexlo-capi/examples/apply.c -I crates/aexlo-capi/include \
+  -L target/debug -laexlo_capi -o apply
+DYLD_LIBRARY_PATH=target/debug ./apply \
+  fixtures/plugins/macos/AOD_ColorChange.plugin in.ppm out.ppm
 ```
 
 ヘッダは C99 と C++17 の両方で有効です。C++ では `= {0}` が `-Wextra` の `-Wmissing-field-initializers` を出すため、0 で初期化する構造体には `= {}` を使ってください。
