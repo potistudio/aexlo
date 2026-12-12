@@ -16,128 +16,175 @@
  *       fixtures/plugins/macos/AOD_ColorChange.plugin in.ppm out.ppm
  */
 
-#define _CRT_SECURE_NO_WARNINGS /* fopen on MSVC */
 #include <cctype>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
 
 #include "aexlo.h"
 
-/* Print the message of the call that just failed. */
-static void report(const char *what) {
-  /* A message longer than the buffer comes back cut short, still NUL-terminated. */
-  char message[512] = "";
-  aexlo_last_error(message, sizeof message, nullptr);
-  std::fprintf(stderr, "%s: %s\n", what, message);
-}
+namespace {
 
-/* Read the next PPM header token, skipping whitespace and `#` comments. */
-static int header_token(std::FILE *in, char *token, std::size_t cap) {
-  int c;
-  do {
-    c = std::fgetc(in);
-    if (c == '#') {
-      while (c != '\n' && c != EOF) c = std::fgetc(in);
+// `aexlo_free` runs the plugin's setdown, so free on this thread when the
+// unique_ptr goes out of scope. It cannot fail here except on a panic; report
+// that without allocating, as a destructor must not throw.
+struct InstanceDeleter {
+  void operator()(AexloInstance *fx) const noexcept {
+    if (fx == nullptr) return;
+    if (aexlo_free(fx) != AEXLO_OK) {
+      char message[512] = "";
+      aexlo_last_error(message, sizeof message, nullptr);
+      std::fprintf(stderr, "free: %s\n", message);
     }
-  } while (c != EOF && (c == '#' || std::isspace(static_cast<unsigned char>(c))));
-  if (c == EOF) return -1;
-
-  std::size_t n = 0;
-  while (c != EOF && !std::isspace(static_cast<unsigned char>(c))) {
-    if (n + 1 < cap) token[n++] = static_cast<char>(c);
-    c = std::fgetc(in);
   }
-  token[n] = '\0';
-  return 0;
+};
+
+using Instance = std::unique_ptr<AexloInstance, InstanceDeleter>;
+
+// The message of the last failed call on this thread. The API writes a NUL
+// after `len` bytes, so ask for `len + 1` and then drop the NUL.
+[[nodiscard]] std::string last_error() {
+  std::size_t len = 0;
+  aexlo_last_error(nullptr, 0, &len);
+  std::string message(len + 1, '\0');
+  aexlo_last_error(message.data(), message.size(), nullptr);
+  message.resize(len);
+  return message;
 }
 
-static int parse_number(const char *token, unsigned long *out) {
-  if (!std::isdigit(static_cast<unsigned char>(token[0]))) return -1;
-  char *end = nullptr;
-  unsigned long value = std::strtoul(token, &end, 10);
-  if (*end != '\0' || value > AEXLO_MAX_SIZE) return -1;
-  *out = value;
-  return 0;
+void report(std::string_view what) {
+  const std::string message = last_error();
+  std::fprintf(stderr, "%.*s: %s\n", static_cast<int>(what.size()), what.data(), message.c_str());
 }
 
-/* Read a P6 PPM into row-packed RGBA8 with an opaque alpha channel. */
-static int read_ppm(const char *path, std::uint32_t *width, std::uint32_t *height,
-                    unsigned char **rgba) {
-  std::FILE *in = std::fopen(path, "rb");
+// Run one of the API's two-call string queries: length first, then the text
+// into a buffer of that size plus its NUL. `std::nullopt` means the call
+// failed.
+template <class Query>
+[[nodiscard]] std::optional<std::string> query_string(Query query) {
+  std::size_t len = 0;
+  if (query(nullptr, 0, &len) != AEXLO_OK) return std::nullopt;
+  std::string text(len + 1, '\0');
+  if (query(text.data(), text.size(), nullptr) != AEXLO_OK) return std::nullopt;
+  text.resize(len);
+  return text;
+}
+
+struct Image {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::vector<std::uint8_t> rgba;
+};
+
+// Read the next PPM header token, skipping whitespace and `#` comments.
+[[nodiscard]] std::optional<std::string> next_token(std::istream &in) {
+  char c = 0;
+  while (in.get(c)) {
+    if (c == '#') {
+      in.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    } else if (!std::isspace(static_cast<unsigned char>(c))) {
+      break;
+    }
+  }
+  if (!in) return std::nullopt;
+
+  std::string token;
+  token.push_back(c);
+  while (in.get(c) && !std::isspace(static_cast<unsigned char>(c))) token.push_back(c);
+  return token;
+}
+
+[[nodiscard]] std::optional<std::uint32_t> parse_number(const std::string &token) {
+  std::uint32_t value = 0;
+  const auto [end, error] = std::from_chars(token.data(), token.data() + token.size(), value);
+  if (error != std::errc{} || end != token.data() + token.size() ||
+      value > static_cast<std::uint32_t>(AEXLO_MAX_SIZE)) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+[[nodiscard]] std::optional<Image> read_ppm(const char *path) {
+  std::ifstream in(path, std::ios::binary);
   if (!in) {
-    std::perror(path);
-    return -1;
+    std::fprintf(stderr, "%s: cannot open\n", path);
+    return std::nullopt;
   }
 
-  char token[32];
-  unsigned long w = 0, h = 0, max = 0;
-  int header = header_token(in, token, sizeof token) == 0 && std::strcmp(token, "P6") == 0 &&
-               header_token(in, token, sizeof token) == 0 && parse_number(token, &w) == 0 &&
-               header_token(in, token, sizeof token) == 0 && parse_number(token, &h) == 0 &&
-               header_token(in, token, sizeof token) == 0 && parse_number(token, &max) == 0;
-  if (!header || w == 0 || h == 0 || max != 255) {
+  const auto magic = next_token(in);
+  const auto width_token = next_token(in);
+  const auto height_token = next_token(in);
+  const auto maxval_token = next_token(in);
+  if (!magic || !width_token || !height_token || !maxval_token || *magic != "P6") {
+    std::fprintf(stderr, "%s: expected a P6 PPM\n", path);
+    return std::nullopt;
+  }
+
+  const auto width = parse_number(*width_token);
+  const auto height = parse_number(*height_token);
+  const auto maxval = parse_number(*maxval_token);
+  if (!width || !height || *width == 0 || *height == 0 || !maxval || *maxval != 255) {
     std::fprintf(stderr, "%s: expected a P6 PPM with maxval 255, up to %d by %d\n", path,
                  AEXLO_MAX_SIZE, AEXLO_MAX_SIZE);
-    std::fclose(in);
-    return -1;
+    return std::nullopt;
   }
 
-  std::size_t pixels = static_cast<std::size_t>(w) * h;
-  unsigned char *rgb = static_cast<unsigned char *>(std::malloc(pixels * 3));
-  unsigned char *out = static_cast<unsigned char *>(std::malloc(pixels * 4));
-  if (!rgb || !out) {
-    std::fprintf(stderr, "out of memory for a %lu by %lu image\n", w, h);
-    std::free(rgb);
-    std::free(out);
-    std::fclose(in);
-    return -1;
-  }
-  if (std::fread(rgb, 3, pixels, in) != pixels) {
+  const std::size_t pixels = static_cast<std::size_t>(*width) * *height;
+  std::vector<std::uint8_t> rgb(pixels * 3);
+  in.read(reinterpret_cast<char *>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+  if (static_cast<std::size_t>(in.gcount()) != rgb.size()) {
     std::fprintf(stderr, "%s: the pixel data ends early\n", path);
-    std::free(rgb);
-    std::free(out);
-    std::fclose(in);
-    return -1;
+    return std::nullopt;
   }
-  std::fclose(in);
 
-  for (std::size_t i = 0; i < pixels; i++) {
-    out[i * 4 + 0] = rgb[i * 3 + 0];
-    out[i * 4 + 1] = rgb[i * 3 + 1];
-    out[i * 4 + 2] = rgb[i * 3 + 2];
-    out[i * 4 + 3] = 255;
+  Image image;
+  image.width = *width;
+  image.height = *height;
+  image.rgba.resize(pixels * 4);
+  for (std::size_t i = 0; i < pixels; ++i) {
+    image.rgba[i * 4 + 0] = rgb[i * 3 + 0];
+    image.rgba[i * 4 + 1] = rgb[i * 3 + 1];
+    image.rgba[i * 4 + 2] = rgb[i * 3 + 2];
+    image.rgba[i * 4 + 3] = 255;
   }
-  std::free(rgb);
-
-  *width = static_cast<std::uint32_t>(w);
-  *height = static_cast<std::uint32_t>(h);
-  *rgba = out;
-  return 0;
+  return image;
 }
 
-static int write_ppm(const char *path, std::uint32_t width, std::uint32_t height,
-                     const unsigned char *rgba) {
-  std::FILE *out = std::fopen(path, "wb");
+[[nodiscard]] bool write_ppm(const char *path, std::uint32_t width, std::uint32_t height,
+               const std::vector<std::uint8_t> &rgba) {
+  std::ofstream out(path, std::ios::binary);
   if (!out) {
-    std::perror(path);
-    return -1;
+    std::fprintf(stderr, "%s: cannot open for writing\n", path);
+    return false;
   }
-  /* PPM has no alpha, so drop every fourth byte. */
-  bool written = std::fprintf(out, "P6\n%u %u\n255\n", static_cast<unsigned>(width),
-                              static_cast<unsigned>(height)) > 0;
-  for (std::size_t i = 0; written && i < static_cast<std::size_t>(width) * height; i++) {
-    written = std::fwrite(rgba + i * 4, 1, 3, out) == 3;
+
+  // PPM has no alpha, so drop every fourth byte.
+  std::vector<char> rgb(static_cast<std::size_t>(width) * height * 3);
+  for (std::size_t i = 0; i < rgb.size() / 3; ++i) {
+    rgb[i * 3 + 0] = static_cast<char>(rgba[i * 4 + 0]);
+    rgb[i * 3 + 1] = static_cast<char>(rgba[i * 4 + 1]);
+    rgb[i * 3 + 2] = static_cast<char>(rgba[i * 4 + 2]);
   }
-  /* fclose flushes the buffer, so a full disk may show only there. */
-  if (std::fclose(out) != 0 || !written) {
-    std::perror(path);
-    return -1;
+  out << "P6\n" << width << ' ' << height << "\n255\n";
+  out.write(rgb.data(), static_cast<std::streamsize>(rgb.size()));
+  out.close();
+  if (!out) {
+    std::fprintf(stderr, "%s: write failed\n", path);
+    return false;
   }
-  return 0;
+  return true;
 }
+
+}  // namespace
 
 int main(int argc, char **argv) {
   if (argc != 4) {
@@ -149,93 +196,70 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  std::uint32_t width = 0, height = 0;
-  unsigned char *input_pixels = nullptr;
-  if (read_ppm(argv[2], &width, &height, &input_pixels) != 0) return 1;
+  auto image = read_ppm(argv[2]);
+  if (!image) return 1;
 
-  /* Setup sees the image's size, so the plugin can size its input layer. */
-  AexloLoadOptions opts = {};
+  // Setup sees the image's size, so the plugin can size its input layer.
+  AexloLoadOptions opts{};
   opts.struct_size = sizeof opts;
-  opts.width = width;
-  opts.height = height;
+  opts.width = image->width;
+  opts.height = image->height;
 
-  AexloInstance *fx = nullptr;
-  if (aexlo_load(argv[1], &opts, &fx) != AEXLO_OK) {
+  AexloInstance *raw = nullptr;
+  if (aexlo_load(argv[1], &opts, &raw) != AEXLO_OK) {
     report("load");
-    std::free(input_pixels);
+    return 1;
+  }
+  const Instance fx(raw);
+
+  if (const auto about = query_string([&](char *buf, std::size_t cap, std::size_t *len) {
+        return aexlo_about(fx.get(), buf, cap, len);
+      })) {
+    std::printf("%s\n", about->c_str());
+  }
+
+  // Rows are packed, so `row_bytes` is 0; aexlo copies the pixels during this
+  // call, so `image` only has to outlive it.
+  const AexloImage input{image->width, image->height, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0,
+                         image->rgba.data()};
+  if (aexlo_set_input(fx.get(), &input) != AEXLO_OK) {
+    report("set_input");
+    return 1;
+  }
+  // The output size does not follow the input, so set it too.
+  if (aexlo_set_output_size(fx.get(), image->width, image->height) != AEXLO_OK) {
+    report("set_output_size");
     return 1;
   }
 
-  /* From here on, every exit goes through `done`, which frees what was made. */
-  int result = 1;
-  unsigned char *output_pixels = nullptr;
-  AexloTime time = {0, 1, 30};
-  AexloDepth depth = AEXLO_DEPTH_U8;
-  AexloImage output = {};
-
-  /* Ask for the length first, then for the text itself. */
-  std::size_t about_len = 0;
-  if (aexlo_about(fx, nullptr, 0, &about_len) == AEXLO_OK) {
-    char *about = static_cast<char *>(std::malloc(about_len + 1));
-    if (about) {
-      if (aexlo_about(fx, about, about_len + 1, nullptr) == AEXLO_OK) std::printf("%s\n", about);
-      std::free(about);
-    }
-  }
-
-  /* Rows are packed, so `row_bytes` is 0; aexlo reads the pixels only during
-     this call and copies them. */
-  AexloImage input = {width, height, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0, input_pixels};
-  if (aexlo_set_input(fx, &input) != AEXLO_OK) {
-    report("set_input");
-    goto done;
-  }
-  /* The output size does not follow the input, so set it too. */
-  if (aexlo_set_output_size(fx, width, height) != AEXLO_OK) {
-    report("set_output_size");
-    goto done;
-  }
-
-  if (aexlo_set_time(fx, time) != AEXLO_OK) {
+  const AexloTime time{0, 1, 30};
+  if (aexlo_set_time(fx.get(), time) != AEXLO_OK) {
     report("set_time");
-    goto done;
+    return 1;
   }
-  if (aexlo_render(fx, AEXLO_RENDER_AUTO) != AEXLO_OK) {
+  if (aexlo_render(fx.get(), AEXLO_RENDER_AUTO) != AEXLO_OK) {
     report("render");
-    goto done;
+    return 1;
   }
 
-  if (aexlo_output_info(fx, &width, &height, &depth) != AEXLO_OK) {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  AexloDepth depth = AEXLO_DEPTH_U8;
+  if (aexlo_output_info(fx.get(), &width, &height, &depth) != AEXLO_OK) {
     report("output_info");
-    goto done;
-  }
-  output_pixels = static_cast<unsigned char *>(
-      std::malloc(static_cast<std::size_t>(width) * height * 4));
-  if (!output_pixels) {
-    std::fprintf(stderr, "out of memory for a %ux%u frame\n", static_cast<unsigned>(width),
-                 static_cast<unsigned>(height));
-    goto done;
+    return 1;
   }
 
-  /* `read_output` converts the plugin's depth and channel order to this. */
-  output = AexloImage{width, height, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0, output_pixels};
-  if (aexlo_read_output(fx, &output) != AEXLO_OK) {
+  std::vector<std::uint8_t> output(static_cast<std::size_t>(width) * height * 4);
+  // `read_output` converts the plugin's depth and channel order to this.
+  const AexloImage dst{width, height, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0, output.data()};
+  if (aexlo_read_output(fx.get(), &dst) != AEXLO_OK) {
     report("read_output");
-    goto done;
+    return 1;
   }
-  if (write_ppm(argv[3], width, height, output_pixels) != 0) goto done;
+  if (!write_ppm(argv[3], width, height, output)) return 1;
 
   std::printf("rendered %ux%u at %d bpc to %s\n", static_cast<unsigned>(width),
               static_cast<unsigned>(height), static_cast<int>(depth), argv[3]);
-  result = 0;
-
-done:
-  std::free(output_pixels);
-  std::free(input_pixels);
-  /* Runs the plugin's setdown and unloads it, even after a failed render. */
-  if (aexlo_free(fx) != AEXLO_OK) {
-    report("free");
-    result = 1;
-  }
-  return result;
+  return 0;
 }

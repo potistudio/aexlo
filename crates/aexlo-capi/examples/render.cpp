@@ -17,71 +17,145 @@
  *       fixtures/plugins/macos/FillColor.plugin out.ppm
  */
 
-#define _CRT_SECURE_NO_WARNINGS /* fopen on MSVC */
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "aexlo.h"
 
-#define WIDTH 320
-#define HEIGHT 180
+namespace {
 
-/* Print the message of the call that just failed. */
-static void report(const char *what) {
-  /* A message longer than the buffer comes back cut short, still NUL-terminated. */
-  char message[512] = "";
-  aexlo_last_error(message, sizeof message, nullptr);
-  std::fprintf(stderr, "%s: %s\n", what, message);
+constexpr std::uint32_t kWidth = 320;
+constexpr std::uint32_t kHeight = 180;
+
+// `aexlo_free` runs the plugin's setdown, so free on this thread when the
+// unique_ptr goes out of scope. It cannot fail here except on a panic; report
+// that without allocating, as a destructor must not throw.
+struct InstanceDeleter {
+  void operator()(AexloInstance *fx) const noexcept {
+    if (fx == nullptr) return;
+    if (aexlo_free(fx) != AEXLO_OK) {
+      char message[512] = "";
+      aexlo_last_error(message, sizeof message, nullptr);
+      std::fprintf(stderr, "free: %s\n", message);
+    }
+  }
+};
+
+using Instance = std::unique_ptr<AexloInstance, InstanceDeleter>;
+
+// The message of the last failed call on this thread. The API writes a NUL
+// after `len` bytes, so ask for `len + 1` and then drop the NUL.
+[[nodiscard]] std::string last_error() {
+  std::size_t len = 0;
+  aexlo_last_error(nullptr, 0, &len);
+  std::string message(len + 1, '\0');
+  aexlo_last_error(message.data(), message.size(), nullptr);
+  message.resize(len);
+  return message;
 }
 
-static void list_params(AexloInstance *fx) {
+void report(std::string_view what) {
+  const std::string message = last_error();
+  std::fprintf(stderr, "%.*s: %s\n", static_cast<int>(what.size()), what.data(), message.c_str());
+}
+
+// Run one of the API's two-call string queries: length first, then the text
+// into a buffer of that size plus its NUL. `std::nullopt` means the call
+// failed.
+template <class Query>
+[[nodiscard]] std::optional<std::string> query_string(Query query) {
+  std::size_t len = 0;
+  if (query(nullptr, 0, &len) != AEXLO_OK) return std::nullopt;
+  std::string text(len + 1, '\0');
+  if (query(text.data(), text.size(), nullptr) != AEXLO_OK) return std::nullopt;
+  text.resize(len);
+  return text;
+}
+
+void print_value(const AexloParamValue &value) {
+  switch (value.kind) {
+    case AEXLO_PARAM_FLOAT_SLIDER: std::printf("  = %g", value.v.f); break;
+    case AEXLO_PARAM_FIXED_SLIDER: std::printf("  = %g", value.v.fixed); break;
+    case AEXLO_PARAM_SLIDER: std::printf("  = %d", static_cast<int>(value.v.slider)); break;
+    case AEXLO_PARAM_ANGLE: std::printf("  = %g deg", value.v.angle); break;
+    case AEXLO_PARAM_POINT:
+      std::printf("  = (%g, %g)", value.v.point.x, value.v.point.y);
+      break;
+    case AEXLO_PARAM_CHECKBOX: std::printf("  = %s", value.v.checkbox ? "on" : "off"); break;
+    case AEXLO_PARAM_POPUP: std::printf("  = choice %d", static_cast<int>(value.v.popup)); break;
+    case AEXLO_PARAM_COLOR:
+      std::printf("  = rgba(%u, %u, %u, %u)", static_cast<unsigned>(value.v.color.r),
+                  static_cast<unsigned>(value.v.color.g),
+                  static_cast<unsigned>(value.v.color.b),
+                  static_cast<unsigned>(value.v.color.a));
+      break;
+    default: break;
+  }
+}
+
+void list_params(AexloInstance *fx) {
   std::size_t count = 0;
   if (aexlo_param_count(fx, &count) != AEXLO_OK) {
     report("param_count");
     return;
   }
-  for (std::size_t i = 1; i < count; i++) {
-    char name[256];
-    /* A name longer than the buffer comes back cut short, which is enough here. */
-    AexloStatus status = aexlo_param_name(fx, i, name, sizeof name, nullptr);
-    if (status != AEXLO_OK && status != AEXLO_ERR_BUFFER_TOO_SMALL) {
+  for (std::size_t i = 1; i < count; ++i) {
+    const auto name = query_string([&](char *buf, std::size_t cap, std::size_t *len) {
+      return aexlo_param_name(fx, i, buf, cap, len);
+    });
+    if (!name) {
       report("param_name");
       continue;
     }
 
-    AexloParamInfo info = {};
+    AexloParamInfo info{};
     info.struct_size = sizeof info;
     if (aexlo_param_info(fx, i, &info) != AEXLO_OK) {
       report("param_info");
       continue;
     }
 
-    std::printf("%2zu %-24s kind %2d", i, name, static_cast<int>(info.kind));
-    AexloParamValue value = {};
-    /* Layers, groups and buttons have no value, so a failure is expected. */
-    if (aexlo_get_param(fx, i, &value) == AEXLO_OK) {
-      switch (value.kind) {
-        case AEXLO_PARAM_FLOAT_SLIDER: std::printf("  = %g", value.v.f); break;
-        case AEXLO_PARAM_FIXED_SLIDER: std::printf("  = %g", value.v.fixed); break;
-        case AEXLO_PARAM_SLIDER: std::printf("  = %d", static_cast<int>(value.v.slider)); break;
-        case AEXLO_PARAM_ANGLE: std::printf("  = %g deg", value.v.angle); break;
-        case AEXLO_PARAM_POINT:
-          std::printf("  = (%g, %g)", value.v.point.x, value.v.point.y);
-          break;
-        case AEXLO_PARAM_CHECKBOX: std::printf("  = %s", value.v.checkbox ? "on" : "off"); break;
-        case AEXLO_PARAM_POPUP: std::printf("  = choice %d", static_cast<int>(value.v.popup)); break;
-        case AEXLO_PARAM_COLOR:
-          std::printf("  = rgba(%u, %u, %u, %u)", value.v.color.r, value.v.color.g,
-                      value.v.color.b, value.v.color.a);
-          break;
-        default: break;
-      }
-    }
-    std::printf("\n");
+    std::printf("%2zu %-24s kind %2d", i, name->c_str(), static_cast<int>(info.kind));
+    // Layers, groups and buttons have no value, so a failure is expected.
+    AexloParamValue value{};
+    if (aexlo_get_param(fx, i, &value) == AEXLO_OK) print_value(value);
+    std::putchar('\n');
   }
 }
+
+[[nodiscard]] bool write_ppm(const char *path, std::uint32_t width, std::uint32_t height,
+               const std::vector<std::uint8_t> &rgba) {
+  std::ofstream out(path, std::ios::binary);
+  if (!out) {
+    std::fprintf(stderr, "%s: cannot open for writing\n", path);
+    return false;
+  }
+
+  // PPM has no alpha, so drop every fourth byte.
+  std::vector<char> rgb(static_cast<std::size_t>(width) * height * 3);
+  for (std::size_t i = 0; i < rgb.size() / 3; ++i) {
+    rgb[i * 3 + 0] = static_cast<char>(rgba[i * 4 + 0]);
+    rgb[i * 3 + 1] = static_cast<char>(rgba[i * 4 + 1]);
+    rgb[i * 3 + 2] = static_cast<char>(rgba[i * 4 + 2]);
+  }
+  out << "P6\n" << width << ' ' << height << "\n255\n";
+  out.write(rgb.data(), static_cast<std::streamsize>(rgb.size()));
+  out.close();
+  if (!out) {
+    std::fprintf(stderr, "%s: write failed\n", path);
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
 
 int main(int argc, char **argv) {
   if (argc != 3) {
@@ -93,78 +167,47 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  AexloLoadOptions opts = {};
+  AexloLoadOptions opts{};
   opts.struct_size = sizeof opts;
-  opts.width = WIDTH;
-  opts.height = HEIGHT;
+  opts.width = kWidth;
+  opts.height = kHeight;
 
-  AexloInstance *fx = nullptr;
-  if (aexlo_load(argv[1], &opts, &fx) != AEXLO_OK) {
+  AexloInstance *raw = nullptr;
+  if (aexlo_load(argv[1], &opts, &raw) != AEXLO_OK) {
     report("load");
     return 1;
   }
+  const Instance fx(raw);
 
-  /* From here on, every exit goes through `done`, which frees what was made. */
-  int result = 1;
-  unsigned char *rgba = nullptr;
-  std::uint32_t width = 0, height = 0;
-  AexloImage dst = {};
-  std::FILE *out = nullptr;
-  bool written = false;
+  list_params(fx.get());
 
-  list_params(fx);
-
-  AexloTime time = {0, 1, 30};
-  if (aexlo_set_time(fx, time) != AEXLO_OK) {
+  const AexloTime time{0, 1, 30};
+  if (aexlo_set_time(fx.get(), time) != AEXLO_OK) {
     report("set_time");
-    goto done;
+    return 1;
   }
-  if (aexlo_render(fx, AEXLO_RENDER_AUTO) != AEXLO_OK) {
+  if (aexlo_render(fx.get(), AEXLO_RENDER_AUTO) != AEXLO_OK) {
     report("render");
-    goto done;
+    return 1;
   }
 
-  if (aexlo_output_info(fx, &width, &height, nullptr) != AEXLO_OK) {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  AexloDepth depth = AEXLO_DEPTH_U8;
+  if (aexlo_output_info(fx.get(), &width, &height, &depth) != AEXLO_OK) {
     report("output_info");
-    goto done;
+    return 1;
   }
-  rgba = static_cast<unsigned char *>(std::malloc(static_cast<std::size_t>(width) * height * 4));
-  if (!rgba) {
-    std::fprintf(stderr, "out of memory for a %ux%u frame\n", static_cast<unsigned>(width),
-                 static_cast<unsigned>(height));
-    goto done;
-  }
-  dst = AexloImage{width, height, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0, rgba};
-  if (aexlo_read_output(fx, &dst) != AEXLO_OK) {
+
+  std::vector<std::uint8_t> rgba(static_cast<std::size_t>(width) * height * 4);
+  const AexloImage dst{width, height, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0, rgba.data()};
+  if (aexlo_read_output(fx.get(), &dst) != AEXLO_OK) {
     report("read_output");
-    goto done;
+    return 1;
   }
+  if (!write_ppm(argv[2], width, height, rgba)) return 1;
 
-  out = std::fopen(argv[2], "wb");
-  if (!out) {
-    std::perror(argv[2]);
-    goto done;
-  }
-  written = std::fprintf(out, "P6\n%u %u\n255\n", static_cast<unsigned>(width),
-                         static_cast<unsigned>(height)) > 0;
-  for (std::size_t i = 0; written && i < static_cast<std::size_t>(width) * height; i++) {
-    written = std::fwrite(rgba + i * 4, 1, 3, out) == 3;
-  }
-  /* fclose flushes the buffer, so a full disk may show only there. */
-  if (std::fclose(out) != 0 || !written) {
-    std::perror(argv[2]);
-    goto done;
-  }
-  std::printf("wrote %ux%u to %s\n", static_cast<unsigned>(width), static_cast<unsigned>(height),
-              argv[2]);
-  result = 0;
-
-done:
-  std::free(rgba);
-  /* Runs the plugin's setdown and unloads it, even after a failed render. */
-  if (aexlo_free(fx) != AEXLO_OK) {
-    report("free");
-    result = 1;
-  }
-  return result;
+  std::printf("wrote %ux%u at %d bpc to %s\n", static_cast<unsigned>(width),
+              static_cast<unsigned>(height), static_cast<int>(depth), argv[2]);
+  return 0;
 }
