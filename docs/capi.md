@@ -15,6 +15,28 @@ The header is [`crates/aexlo-capi/include/aexlo.h`](../crates/aexlo-capi/include
 
 ## 1. Build
 
+### Prebuilt libraries
+
+Every [release](https://github.com/potistudio/aexlo/releases) attaches the C
+API for macOS (Apple silicon and Intel) and Windows x64. Download
+`aexlo-capi-<tag>-<target>.tar.gz` (`.zip` on Windows) and extract it:
+
+| Path | Contents |
+| --- | --- |
+| `include/aexlo.h` | The header. |
+| `lib/` | The shared and static libraries; on Windows also the import library. |
+| `lib/native-static-libs.txt` | The system libraries to link with the static library. |
+| `examples/` | `render.cpp` and `apply.cpp`. |
+| `docs/` | This document. |
+
+On macOS the dylib's install name is `@rpath/libaexlo_capi.dylib`: pass
+`-Wl,-rpath,<extracted>/lib` when linking, or set `DYLD_LIBRARY_PATH` at run
+time. The macOS files are unsigned; if Gatekeeper refuses the dylib, remove
+its quarantine attribute with
+`xattr -dr com.apple.quarantine lib/libaexlo_capi.dylib`.
+
+### From this repository
+
 ```sh
 cargo build -p aexlo-capi --release
 ```
@@ -27,7 +49,8 @@ cargo build -p aexlo-capi --release
 | macOS | `libaexlo_capi.dylib` | | `libaexlo_capi.a` |
 
 When linking the static library, also link the system libraries required by
-Rust's standard library. You can list them with:
+Rust's standard library. The prebuilt archives list them in
+`lib/native-static-libs.txt`; for a library built here, you can list them with:
 
 ```sh
 cargo rustc -p aexlo-capi --crate-type staticlib -- --print native-static-libs

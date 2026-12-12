@@ -1,6 +1,6 @@
 # Release aexlo: push a `v<version>` tag and this publishes the `aexlo` crate to
 # crates.io, creates the GitHub Release from the CHANGELOG entry, and attaches
-# the prebuilt `aexlo` CLI for macOS (Apple silicon and Intel) and Windows x64.
+# the prebuilt C API for macOS (Apple silicon and Intel) and Windows x64.
 #
 #   1. Bump `[workspace.package] version` and add a `## [<version>]` section to
 #      CHANGELOG.md.
@@ -10,7 +10,7 @@
 # section for it; both are checked before anything is published. Re-running a
 # failed release (`workflow_dispatch` with the tag) is safe: an already
 # published version is skipped, an existing Release is updated in place, and
-# its binaries are replaced.
+# its C API libraries are replaced.
 #
 # Needs the repository secret CRATES_IO_TOKEN: a crates.io API token with
 # `publish-new` and `publish-update` scope for `aexlo`.
@@ -94,13 +94,18 @@ jobs:
 
           cat >> "$RUNNER_TEMP/notes.md" <<'NOTES'
 
-          ### Prebuilt binaries
+          ### Prebuilt C API libraries
 
-          Each Release attaches the `aexlo` CLI for macOS (Apple silicon and
-          Intel) and Windows x64, built from the tag. Extract the archive and
-          put `aexlo` (`aexlo.exe`) on `PATH`. The macOS binaries are unsigned:
-          if Gatekeeper refuses to run one, remove the quarantine attribute
-          with `xattr -dr com.apple.quarantine aexlo`.
+          Each Release attaches the C API for macOS (Apple silicon and Intel)
+          and Windows x64: `include/aexlo.h`, the shared and static libraries
+          under `lib/`, and the C++17 examples under `examples/`. Extract
+          `aexlo-capi-<tag>-<target>.tar.gz` (`.zip` on Windows) and link the
+          library from `lib/`; `lib/native-static-libs.txt` lists the system
+          libraries the static library needs. On macOS the dylib loads through
+          `@rpath/libaexlo_capi.dylib`, so add `-Wl,-rpath,<extracted>/lib`
+          when linking. The macOS files are unsigned: if Gatekeeper refuses
+          the dylib, run
+          `xattr -dr com.apple.quarantine lib/libaexlo_capi.dylib`.
           NOTES
 
       # Publish before the Release exists, so a Release never points at a crate
@@ -138,12 +143,12 @@ jobs:
               --title "aexlo $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
           fi
 
-  # The CLI is what users install without Cargo, so it ships prebuilt for every
-  # platform After Effects plugins exist for. The C API is built from the
-  # repository instead (docs/capi.md). `needs: release` waits for the Release,
+  # Other languages link against the C API without a Rust toolchain, so it
+  # ships prebuilt for every platform After Effects plugins exist for. The CLI
+  # is installed with Cargo instead. `needs: release` waits for the Release,
   # because `gh release upload` needs it to exist.
-  binaries:
-    name: binaries (${{ matrix.target }})
+  capi:
+    name: C API (${{ matrix.target }})
     needs: release
     runs-on: ${{ matrix.os }}
     strategy:
@@ -176,14 +181,37 @@ jobs:
           # rustup reads rust-toolchain.toml from this directory, so the target
           # joins the toolchain the workspace pins.
           rustup target add "$TARGET"
-          cargo build --release --locked -p aexlo-cli --target "$TARGET"
+          cargo build --release --locked -p aexlo-capi --target "$TARGET"
 
-          name="aexlo-$TAG-$TARGET"
-          mkdir -p "dist/$name"
-          exe=""
-          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
-          cp "target/$TARGET/release/aexlo$exe" "dist/$name/"
-          cp LICENSE README.md README.ja.md CHANGELOG.md "dist/$name/"
+          name="aexlo-capi-$TAG-$TARGET"
+          mkdir -p "dist/$name/include" "dist/$name/lib" \
+            "dist/$name/examples" "dist/$name/docs"
+          cp crates/aexlo-capi/include/aexlo.h "dist/$name/include/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp "target/$TARGET/release/aexlo_capi.dll" \
+              "target/$TARGET/release/aexlo_capi.dll.lib" \
+              "target/$TARGET/release/aexlo_capi.lib" "dist/$name/lib/"
+          else
+            cp "target/$TARGET/release/libaexlo_capi.dylib" \
+              "target/$TARGET/release/libaexlo_capi.a" "dist/$name/lib/"
+            # Cargo records the dylib's build path as its install name. Users
+            # load it through @rpath instead. Editing invalidates the ad-hoc
+            # signature arm64 requires, so sign it again.
+            install_name_tool -id @rpath/libaexlo_capi.dylib \
+              "dist/$name/lib/libaexlo_capi.dylib"
+            codesign --force --sign - "dist/$name/lib/libaexlo_capi.dylib"
+          fi
+
+          # The system libraries a static link needs, for users without Cargo.
+          cargo rustc -p aexlo-capi --release --locked --target "$TARGET" \
+            --crate-type staticlib -- --print native-static-libs 2>&1 |
+            sed -n 's/^[[:space:]]*note: native-static-libs: //p' \
+            > "dist/$name/lib/native-static-libs.txt"
+          test -s "dist/$name/lib/native-static-libs.txt"
+
+          cp crates/aexlo-capi/examples/*.cpp "dist/$name/examples/"
+          cp docs/capi.md docs/capi.ja.md "dist/$name/docs/"
+          cp LICENSE CHANGELOG.md "dist/$name/"
 
           if [ "$RUNNER_OS" = "Windows" ]; then
             # Windows' bsdtar writes portable separators (Compress-Archive

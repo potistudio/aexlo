@@ -13,6 +13,27 @@
 
 ## 1. ビルド
 
+### ビルド済みライブラリ
+
+各[リリース](https://github.com/potistudio/aexlo/releases) には、macOS（Apple Silicon と Intel）と
+Windows x64 向けの C API を添付しています。`aexlo-capi-<tag>-<target>.tar.gz`（Windows では
+`.zip`）をダウンロードして展開してください。
+
+| パス | 内容 |
+| --- | --- |
+| `include/aexlo.h` | ヘッダファイル |
+| `lib/` | 共有ライブラリと静的ライブラリ。Windows ではインポートライブラリも含みます |
+| `lib/native-static-libs.txt` | 静的ライブラリとリンクするシステムライブラリ |
+| `examples/` | `render.cpp` と `apply.cpp` |
+| `docs/` | このドキュメント |
+
+macOS の dylib のインストール名は `@rpath/libaexlo_capi.dylib` です。リンク時に
+`-Wl,-rpath,<展開先>/lib` を渡すか、実行時に `DYLD_LIBRARY_PATH` を設定してください。
+macOS 向けファイルは署名していないため、Gatekeeper が dylib を拒否する場合は
+`xattr -dr com.apple.quarantine lib/libaexlo_capi.dylib` で隔離属性を外します。
+
+### リポジトリからビルドする
+
 ```sh
 cargo build -p aexlo-capi --release
 ```
@@ -24,7 +45,7 @@ cargo build -p aexlo-capi --release
 | Windows | `aexlo_capi.dll` | `aexlo_capi.dll.lib` | `aexlo_capi.lib` |
 | macOS | `libaexlo_capi.dylib` | | `libaexlo_capi.a` |
 
-静的ライブラリをリンクする場合は、Rust の標準ライブラリが必要とするシステムライブラリもあわせてリンクしてください。必要なライブラリは次のコマンドで確認できます。
+静的ライブラリをリンクする場合は、Rust の標準ライブラリが必要とするシステムライブラリもあわせてリンクしてください。ビルド済みライブラリでは `lib/native-static-libs.txt` に一覧があります。リポジトリでビルドした場合は、次のコマンドで確認できます。
 
 ```sh
 cargo rustc -p aexlo-capi --crate-type staticlib -- --print native-static-libs

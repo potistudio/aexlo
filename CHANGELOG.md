@@ -9,9 +9,11 @@ may break the API, and every breaking change is listed below.
 
 ### Added
 
-- Prebuilt `aexlo` binaries for macOS (Apple silicon and Intel) and Windows
-  x64, attached to every GitHub Release, so the CLI can be installed without a
-  Rust toolchain. `cargo install --git` still works.
+- Prebuilt C API libraries for macOS (Apple silicon and Intel) and Windows
+  x64, attached to every GitHub Release: the header, the shared and static
+  libraries, the examples, and the system libraries the static link needs, so
+  programs in other languages can use aexlo without a Rust toolchain.
+  `cargo build -p aexlo-capi` still works.
 
 ## [0.4.0] - 2026-12-12
 
