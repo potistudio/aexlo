@@ -186,8 +186,10 @@ jobs:
           cp LICENSE README.md README.ja.md CHANGELOG.md "dist/$name/"
 
           if [ "$RUNNER_OS" = "Windows" ]; then
-            powershell -NoProfile -Command \
-              "Compress-Archive -Path 'dist/$name' -DestinationPath 'dist/$name.zip' -Force"
+            # Windows' bsdtar writes portable separators (Compress-Archive
+            # writes `\`, which unzip elsewhere rejects), and `-a` picks zip
+            # from the file name.
+            /c/Windows/System32/tar.exe -a -c -f "dist/$name.zip" -C dist "$name"
             asset="dist/$name.zip"
           else
             tar -czf "dist/$name.tar.gz" -C dist "$name"
