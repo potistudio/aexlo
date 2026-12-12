@@ -32,12 +32,12 @@ cargo rustc -p aexlo-capi --crate-type staticlib -- --print native-static-libs
 
 ## 2. 使用例
 
-[`crates/aexlo-capi/examples/render.c`](../crates/aexlo-capi/examples/render.c) は、プラグインを読み込んでパラメータを一覧表示し、1 フレームを描画して PPM 画像として保存するサンプルです。[`crates/aexlo-capi/examples/apply.c`](../crates/aexlo-capi/examples/apply.c) は、PPM 画像をプラグインの入力レイヤに渡して描画し、結果を保存します。入力レイヤを処理するエフェクトにはこちらを使ってください。どちらもビルド方法は同じです。Windows では `render.c` を次の手順でビルドして実行できます。
+[`crates/aexlo-capi/examples/render.cpp`](../crates/aexlo-capi/examples/render.cpp) は、プラグインを読み込んでパラメータを一覧表示し、1 フレームを描画して PPM 画像として保存するサンプルです。[`crates/aexlo-capi/examples/apply.cpp`](../crates/aexlo-capi/examples/apply.cpp) は、PPM 画像をプラグインの入力レイヤに渡して描画し、結果を保存します。入力レイヤを処理するエフェクトにはこちらを使ってください。どちらも C++17 のサンプルで、ビルド方法は同じです。Windows では `render.cpp` を次の手順でビルドして実行できます。
 
 ```sh
 cargo build -p aexlo-capi
-clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
-  -L target/debug -laexlo_capi.dll -o render.exe
+clang++ -std=c++17 crates/aexlo-capi/examples/render.cpp \
+  -I crates/aexlo-capi/include -L target/debug -laexlo_capi.dll -o render.exe
 cp target/debug/aexlo_capi.dll .
 ./render.exe fixtures/plugins/windows/FillColor.aex out.ppm
 ```
@@ -46,16 +46,16 @@ macOS では次のとおりです。
 
 ```sh
 cargo build -p aexlo-capi
-clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
-  -L target/debug -laexlo_capi -o render
+clang++ -std=c++17 crates/aexlo-capi/examples/render.cpp \
+  -I crates/aexlo-capi/include -L target/debug -laexlo_capi -o render
 DYLD_LIBRARY_PATH=target/debug ./render fixtures/plugins/macos/FillColor.plugin out.ppm
 ```
 
-macOS では、`apply.c` は出力に加えて入力画像を取ります。
+macOS では、`apply.cpp` は出力に加えて入力画像を取ります。
 
 ```sh
-clang crates/aexlo-capi/examples/apply.c -I crates/aexlo-capi/include \
-  -L target/debug -laexlo_capi -o apply
+clang++ -std=c++17 crates/aexlo-capi/examples/apply.cpp \
+  -I crates/aexlo-capi/include -L target/debug -laexlo_capi -o apply
 DYLD_LIBRARY_PATH=target/debug ./apply \
   fixtures/plugins/macos/AOD_ColorChange.plugin in.ppm out.ppm
 ```
@@ -64,25 +64,25 @@ DYLD_LIBRARY_PATH=target/debug ./apply \
 
 主な処理の流れは次のとおりです。
 
-```c
-AexloLoadOptions opts = {0};
+```cpp
+AexloLoadOptions opts = {};
 opts.struct_size = sizeof opts;
 opts.width = 1920;
 opts.height = 1080;
 
-AexloInstance *fx = NULL;
+AexloInstance *fx = nullptr;
 if (aexlo_load("MyEffect.aex", &opts, &fx) != AEXLO_OK) {
   char message[512];
-  aexlo_last_error(message, sizeof message, NULL);
+  aexlo_last_error(message, sizeof message, nullptr);
   /* ... */
 }
 
-AexloParamValue amount = {0};
+AexloParamValue amount = {};
 amount.kind = AEXLO_PARAM_FLOAT_SLIDER;
 amount.v.f = 0.5;
 aexlo_set_param(fx, 1, &amount);
 
-aexlo_set_time(fx, (AexloTime){0, 1, 30});
+aexlo_set_time(fx, AexloTime{0, 1, 30});
 aexlo_render(fx, AEXLO_RENDER_AUTO);
 
 AexloImage out = {1920, 1080, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0, pixels};

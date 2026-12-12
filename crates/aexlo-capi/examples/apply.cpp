@@ -9,19 +9,20 @@
  * converts the rendered frame to the RGBA8 the PPM needs, whatever depth the
  * plugin produced.
  *
- * Build it like render.c in this directory; on macOS:
- *     clang crates/aexlo-capi/examples/apply.c \
+ * C++17. Build it like render.cpp in this directory; on macOS:
+ *     clang++ -std=c++17 crates/aexlo-capi/examples/apply.cpp \
  *       -I crates/aexlo-capi/include -L target/debug -laexlo_capi -o apply
  *     DYLD_LIBRARY_PATH=target/debug ./apply \
- *       fixtures/plugins/macos/FillColor.plugin in.ppm out.ppm
+ *       fixtures/plugins/macos/AOD_ColorChange.plugin in.ppm out.ppm
  */
 
 #define _CRT_SECURE_NO_WARNINGS /* fopen on MSVC */
-#include <ctype.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #include "aexlo.h"
 
@@ -29,107 +30,110 @@
 static void report(const char *what) {
   /* A message longer than the buffer comes back cut short, still NUL-terminated. */
   char message[512] = "";
-  aexlo_last_error(message, sizeof message, NULL);
-  fprintf(stderr, "%s: %s\n", what, message);
+  aexlo_last_error(message, sizeof message, nullptr);
+  std::fprintf(stderr, "%s: %s\n", what, message);
 }
 
 /* Read the next PPM header token, skipping whitespace and `#` comments. */
-static int header_token(FILE *in, char *token, size_t cap) {
+static int header_token(std::FILE *in, char *token, std::size_t cap) {
   int c;
   do {
-    c = fgetc(in);
+    c = std::fgetc(in);
     if (c == '#') {
-      while (c != '\n' && c != EOF) c = fgetc(in);
+      while (c != '\n' && c != EOF) c = std::fgetc(in);
     }
-  } while (c != EOF && (c == '#' || isspace((unsigned char)c)));
+  } while (c != EOF && (c == '#' || std::isspace(static_cast<unsigned char>(c))));
   if (c == EOF) return -1;
 
-  size_t n = 0;
-  while (c != EOF && !isspace((unsigned char)c)) {
-    if (n + 1 < cap) token[n++] = (char)c;
-    c = fgetc(in);
+  std::size_t n = 0;
+  while (c != EOF && !std::isspace(static_cast<unsigned char>(c))) {
+    if (n + 1 < cap) token[n++] = static_cast<char>(c);
+    c = std::fgetc(in);
   }
   token[n] = '\0';
   return 0;
 }
 
 static int parse_number(const char *token, unsigned long *out) {
-  if (!isdigit((unsigned char)token[0])) return -1;
-  char *end = NULL;
-  unsigned long value = strtoul(token, &end, 10);
+  if (!std::isdigit(static_cast<unsigned char>(token[0]))) return -1;
+  char *end = nullptr;
+  unsigned long value = std::strtoul(token, &end, 10);
   if (*end != '\0' || value > AEXLO_MAX_SIZE) return -1;
   *out = value;
   return 0;
 }
 
 /* Read a P6 PPM into row-packed RGBA8 with an opaque alpha channel. */
-static int read_ppm(const char *path, uint32_t *width, uint32_t *height, unsigned char **rgba) {
-  FILE *in = fopen(path, "rb");
+static int read_ppm(const char *path, std::uint32_t *width, std::uint32_t *height,
+                    unsigned char **rgba) {
+  std::FILE *in = std::fopen(path, "rb");
   if (!in) {
-    perror(path);
+    std::perror(path);
     return -1;
   }
 
   char token[32];
   unsigned long w = 0, h = 0, max = 0;
-  int header = header_token(in, token, sizeof token) == 0 && strcmp(token, "P6") == 0 &&
+  int header = header_token(in, token, sizeof token) == 0 && std::strcmp(token, "P6") == 0 &&
                header_token(in, token, sizeof token) == 0 && parse_number(token, &w) == 0 &&
                header_token(in, token, sizeof token) == 0 && parse_number(token, &h) == 0 &&
                header_token(in, token, sizeof token) == 0 && parse_number(token, &max) == 0;
   if (!header || w == 0 || h == 0 || max != 255) {
-    fprintf(stderr, "%s: expected a P6 PPM with maxval 255, up to %d by %d\n",
-            path, AEXLO_MAX_SIZE, AEXLO_MAX_SIZE);
-    fclose(in);
+    std::fprintf(stderr, "%s: expected a P6 PPM with maxval 255, up to %d by %d\n", path,
+                 AEXLO_MAX_SIZE, AEXLO_MAX_SIZE);
+    std::fclose(in);
     return -1;
   }
 
-  size_t pixels = (size_t)w * (size_t)h;
-  unsigned char *rgb = malloc(pixels * 3);
-  unsigned char *out = malloc(pixels * 4);
+  std::size_t pixels = static_cast<std::size_t>(w) * h;
+  unsigned char *rgb = static_cast<unsigned char *>(std::malloc(pixels * 3));
+  unsigned char *out = static_cast<unsigned char *>(std::malloc(pixels * 4));
   if (!rgb || !out) {
-    fprintf(stderr, "out of memory for a %lu by %lu image\n", w, h);
-    free(rgb);
-    free(out);
-    fclose(in);
+    std::fprintf(stderr, "out of memory for a %lu by %lu image\n", w, h);
+    std::free(rgb);
+    std::free(out);
+    std::fclose(in);
     return -1;
   }
-  if (fread(rgb, 3, pixels, in) != pixels) {
-    fprintf(stderr, "%s: the pixel data ends early\n", path);
-    free(rgb);
-    free(out);
-    fclose(in);
+  if (std::fread(rgb, 3, pixels, in) != pixels) {
+    std::fprintf(stderr, "%s: the pixel data ends early\n", path);
+    std::free(rgb);
+    std::free(out);
+    std::fclose(in);
     return -1;
   }
-  fclose(in);
+  std::fclose(in);
 
-  for (size_t i = 0; i < pixels; i++) {
+  for (std::size_t i = 0; i < pixels; i++) {
     out[i * 4 + 0] = rgb[i * 3 + 0];
     out[i * 4 + 1] = rgb[i * 3 + 1];
     out[i * 4 + 2] = rgb[i * 3 + 2];
     out[i * 4 + 3] = 255;
   }
-  free(rgb);
+  std::free(rgb);
 
-  *width = (uint32_t)w;
-  *height = (uint32_t)h;
+  *width = static_cast<std::uint32_t>(w);
+  *height = static_cast<std::uint32_t>(h);
   *rgba = out;
   return 0;
 }
 
-static int write_ppm(const char *path, uint32_t width, uint32_t height, const unsigned char *rgba) {
-  FILE *out = fopen(path, "wb");
+static int write_ppm(const char *path, std::uint32_t width, std::uint32_t height,
+                     const unsigned char *rgba) {
+  std::FILE *out = std::fopen(path, "wb");
   if (!out) {
-    perror(path);
+    std::perror(path);
     return -1;
   }
   /* PPM has no alpha, so drop every fourth byte. */
-  int written = fprintf(out, "P6\n%u %u\n255\n", width, height) > 0;
-  for (size_t i = 0; written && i < (size_t)width * height; i++) {
-    written = fwrite(rgba + i * 4, 1, 3, out) == 3;
+  bool written = std::fprintf(out, "P6\n%u %u\n255\n", static_cast<unsigned>(width),
+                              static_cast<unsigned>(height)) > 0;
+  for (std::size_t i = 0; written && i < static_cast<std::size_t>(width) * height; i++) {
+    written = std::fwrite(rgba + i * 4, 1, 3, out) == 3;
   }
   /* fclose flushes the buffer, so a full disk may show only there. */
-  if (fclose(out) != 0 || !written) {
-    perror(path);
+  if (std::fclose(out) != 0 || !written) {
+    std::perror(path);
     return -1;
   }
   return 0;
@@ -137,42 +141,45 @@ static int write_ppm(const char *path, uint32_t width, uint32_t height, const un
 
 int main(int argc, char **argv) {
   if (argc != 4) {
-    fprintf(stderr, "usage: %s <plugin> <in.ppm> <out.ppm>\n", argv[0]);
+    std::fprintf(stderr, "usage: %s <plugin> <in.ppm> <out.ppm>\n", argv[0]);
     return 2;
   }
   if (aexlo_abi_version() != AEXLO_ABI_VERSION) {
-    fprintf(stderr, "header and library versions differ\n");
+    std::fprintf(stderr, "header and library versions differ\n");
     return 1;
   }
 
-  uint32_t width = 0, height = 0;
-  unsigned char *input_pixels = NULL;
+  std::uint32_t width = 0, height = 0;
+  unsigned char *input_pixels = nullptr;
   if (read_ppm(argv[2], &width, &height, &input_pixels) != 0) return 1;
 
   /* Setup sees the image's size, so the plugin can size its input layer. */
-  AexloLoadOptions opts = {0};
+  AexloLoadOptions opts = {};
   opts.struct_size = sizeof opts;
   opts.width = width;
   opts.height = height;
 
-  AexloInstance *fx = NULL;
+  AexloInstance *fx = nullptr;
   if (aexlo_load(argv[1], &opts, &fx) != AEXLO_OK) {
     report("load");
-    free(input_pixels);
+    std::free(input_pixels);
     return 1;
   }
 
   /* From here on, every exit goes through `done`, which frees what was made. */
   int result = 1;
-  unsigned char *output_pixels = NULL;
+  unsigned char *output_pixels = nullptr;
+  AexloTime time = {0, 1, 30};
+  AexloDepth depth = AEXLO_DEPTH_U8;
+  AexloImage output = {};
 
   /* Ask for the length first, then for the text itself. */
-  size_t about_len = 0;
-  if (aexlo_about(fx, NULL, 0, &about_len) == AEXLO_OK) {
-    char *about = malloc(about_len + 1);
+  std::size_t about_len = 0;
+  if (aexlo_about(fx, nullptr, 0, &about_len) == AEXLO_OK) {
+    char *about = static_cast<char *>(std::malloc(about_len + 1));
     if (about) {
-      if (aexlo_about(fx, about, about_len + 1, NULL) == AEXLO_OK) printf("%s\n", about);
-      free(about);
+      if (aexlo_about(fx, about, about_len + 1, nullptr) == AEXLO_OK) std::printf("%s\n", about);
+      std::free(about);
     }
   }
 
@@ -189,7 +196,6 @@ int main(int argc, char **argv) {
     goto done;
   }
 
-  AexloTime time = {0, 1, 30};
   if (aexlo_set_time(fx, time) != AEXLO_OK) {
     report("set_time");
     goto done;
@@ -199,31 +205,33 @@ int main(int argc, char **argv) {
     goto done;
   }
 
-  AexloDepth depth = AEXLO_DEPTH_U8;
   if (aexlo_output_info(fx, &width, &height, &depth) != AEXLO_OK) {
     report("output_info");
     goto done;
   }
-  output_pixels = malloc((size_t)width * height * 4);
+  output_pixels = static_cast<unsigned char *>(
+      std::malloc(static_cast<std::size_t>(width) * height * 4));
   if (!output_pixels) {
-    fprintf(stderr, "out of memory for a %ux%u frame\n", width, height);
+    std::fprintf(stderr, "out of memory for a %ux%u frame\n", static_cast<unsigned>(width),
+                 static_cast<unsigned>(height));
     goto done;
   }
 
   /* `read_output` converts the plugin's depth and channel order to this. */
-  AexloImage output = {width, height, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0, output_pixels};
+  output = AexloImage{width, height, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0, output_pixels};
   if (aexlo_read_output(fx, &output) != AEXLO_OK) {
     report("read_output");
     goto done;
   }
   if (write_ppm(argv[3], width, height, output_pixels) != 0) goto done;
 
-  printf("rendered %ux%u at %d bpc to %s\n", width, height, (int)depth, argv[3]);
+  std::printf("rendered %ux%u at %d bpc to %s\n", static_cast<unsigned>(width),
+              static_cast<unsigned>(height), static_cast<int>(depth), argv[3]);
   result = 0;
 
 done:
-  free(output_pixels);
-  free(input_pixels);
+  std::free(output_pixels);
+  std::free(input_pixels);
   /* Runs the plugin's setdown and unloads it, even after a failed render. */
   if (aexlo_free(fx) != AEXLO_OK) {
     report("free");

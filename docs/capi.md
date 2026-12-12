@@ -35,17 +35,17 @@ cargo rustc -p aexlo-capi --crate-type staticlib -- --print native-static-libs
 
 ## 2. Example
 
-[`crates/aexlo-capi/examples/render.c`](../crates/aexlo-capi/examples/render.c)
+[`crates/aexlo-capi/examples/render.cpp`](../crates/aexlo-capi/examples/render.cpp)
 loads a plugin, lists its parameters, renders a frame, and saves the result
-as a PPM image. [`crates/aexlo-capi/examples/apply.c`](../crates/aexlo-capi/examples/apply.c)
+as a PPM image. [`crates/aexlo-capi/examples/apply.cpp`](../crates/aexlo-capi/examples/apply.cpp)
 reads a PPM image into the plugin's input layer, renders it, and saves the
-result; use it for effects that work on their input. Build the examples the
-same way. On Windows, build and run `render.c` like this:
+result; use it for effects that work on their input. The examples are C++17
+and build the same way. On Windows, build and run `render.cpp` like this:
 
 ```sh
 cargo build -p aexlo-capi
-clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
-  -L target/debug -laexlo_capi.dll -o render.exe
+clang++ -std=c++17 crates/aexlo-capi/examples/render.cpp \
+  -I crates/aexlo-capi/include -L target/debug -laexlo_capi.dll -o render.exe
 cp target/debug/aexlo_capi.dll .
 ./render.exe fixtures/plugins/windows/FillColor.aex out.ppm
 ```
@@ -54,16 +54,16 @@ On macOS:
 
 ```sh
 cargo build -p aexlo-capi
-clang crates/aexlo-capi/examples/render.c -I crates/aexlo-capi/include \
-  -L target/debug -laexlo_capi -o render
+clang++ -std=c++17 crates/aexlo-capi/examples/render.cpp \
+  -I crates/aexlo-capi/include -L target/debug -laexlo_capi -o render
 DYLD_LIBRARY_PATH=target/debug ./render fixtures/plugins/macos/FillColor.plugin out.ppm
 ```
 
-On macOS, `apply.c` takes an input image as well as the output:
+On macOS, `apply.cpp` takes an input image as well as the output:
 
 ```sh
-clang crates/aexlo-capi/examples/apply.c -I crates/aexlo-capi/include \
-  -L target/debug -laexlo_capi -o apply
+clang++ -std=c++17 crates/aexlo-capi/examples/apply.cpp \
+  -I crates/aexlo-capi/include -L target/debug -laexlo_capi -o apply
 DYLD_LIBRARY_PATH=target/debug ./apply \
   fixtures/plugins/macos/AOD_ColorChange.plugin in.ppm out.ppm
 ```
@@ -74,25 +74,25 @@ the API asks you to zero.
 
 The main flow looks like this:
 
-```c
-AexloLoadOptions opts = {0};
+```cpp
+AexloLoadOptions opts = {};
 opts.struct_size = sizeof opts;
 opts.width = 1920;
 opts.height = 1080;
 
-AexloInstance *fx = NULL;
+AexloInstance *fx = nullptr;
 if (aexlo_load("MyEffect.aex", &opts, &fx) != AEXLO_OK) {
   char message[512];
-  aexlo_last_error(message, sizeof message, NULL);
+  aexlo_last_error(message, sizeof message, nullptr);
   /* ... */
 }
 
-AexloParamValue amount = {0};
+AexloParamValue amount = {};
 amount.kind = AEXLO_PARAM_FLOAT_SLIDER;
 amount.v.f = 0.5;
 aexlo_set_param(fx, 1, &amount);
 
-aexlo_set_time(fx, (AexloTime){0, 1, 30});
+aexlo_set_time(fx, AexloTime{0, 1, 30});
 aexlo_render(fx, AEXLO_RENDER_AUTO);
 
 AexloImage out = {1920, 1080, AEXLO_DEPTH_U8, AEXLO_ORDER_RGBA, 0, pixels};
