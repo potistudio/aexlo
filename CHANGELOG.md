@@ -69,6 +69,9 @@ plugin renders or returns.
   factor and `downsample` gives them back. `in_data.width` and `height` then
   report the input scaled back up to full resolution, as the SDK guide
   describes them. Plugins still start at `1 / 1`.
+- `PluginInstance::effect_ref` is the `PF_ProgPtr` the plugin sees, the
+  `effect` that `AppHost` methods such as `abort_requested` receive, so a
+  host can tell which instance asks.
 - `Loader::keep_loaded` keeps the plugin's binary loaded after the instance
   is dropped, until the process ends, as After Effects does. A plugin whose
   threads outlive `PF_Cmd_GLOBAL_SETDOWN`, such as a Rust plugin's rayon

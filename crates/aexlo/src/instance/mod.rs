@@ -677,6 +677,15 @@ impl PluginInstance {
 		self.resolved_binary_path.as_deref()
 	}
 
+	/// The `PF_ProgPtr` (`in_data.effect_ref`) the plugin sees, as an
+	/// integer: the `effect` that [`AppHost`](crate::AppHost) methods such as
+	/// `abort_requested` receive for this instance. It is the instance's
+	/// address, so it holds only while the instance stays where it is, such as
+	/// in a `Box`.
+	pub fn effect_ref(&self) -> usize {
+		self as *const Self as usize
+	}
+
 	/// Get a PluginInstance pointer from an effect reference pointer.
 	///
 	/// The returned pointer does not imply unique mutable access.

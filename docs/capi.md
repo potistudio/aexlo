@@ -133,6 +133,13 @@ Every function follows these rules.
   separate threads. `aexlo_free` from another thread frees nothing, so the
   instance stays allocated, with its setdown not run, until its own thread
   frees it.
+- **Callbacks run on the plugin's threads.** The functions given to
+  `aexlo_set_abort_callback` and `aexlo_set_progress_callback` are called
+  whenever the plugin asks, from any thread it asks on, possibly several at
+  once. They must be thread-safe, must return quickly, must not call
+  `aexlo_*` functions on the instance, and must not throw a C++ exception.
+  To stop a render after a deadline, have the callback compare the clock
+  with the deadline, or read a flag another thread sets.
 - **No unwinding into C.** If aexlo panics internally, it catches the panic
   and returns `AEXLO_ERR_PANIC` instead of unwinding into C. Rust's default
   panic hook still prints the panic on stderr before the call returns. Free
@@ -179,6 +186,7 @@ Every function follows these rules.
 | `aexlo_set_layer_param` / `aexlo_clear_layer_param` | Link a copy of an image to a layer parameter, or unlink it |
 | `aexlo_set_output_size` | Set the output frame size, up to `AEXLO_MAX_SIZE` (30000) on each side |
 | `aexlo_set_time` | Set the time for the next render |
+| `aexlo_set_abort_callback` / `aexlo_set_progress_callback` | Set the functions `PF_ABORT` and `PF_PROGRESS` ask, to cancel a render or follow its progress |
 | `aexlo_set_downsample` | Tell the plugin the frame renders at a fraction of full resolution, such as `{1, 2}` for Half |
 | `aexlo_render` | Render a frame along a render path |
 | `aexlo_output_info` | Get the output frame's size and depth |
@@ -218,8 +226,9 @@ always changes `sizeof`. A test in `src/types.rs` checks this. Increment
   another thread used it, the process aborts as any Rust program does.
   Because Linux and macOS overcommit memory by default, the allocator rarely
   refuses there, and the system ends the process instead.
-- Host services (`AppHost`), observers, keyframes, masks, text layers, and
-  projects are not exposed in the C API yet.
-- A render cannot be cancelled and its progress cannot be followed from C:
-  `aexlo_render` returns when the frame is done. `AEXLO_ERR_CANCELLED` comes
-  back only when the plugin itself stops the render.
+- Of the host services (`AppHost`), only `PF_ABORT` and `PF_PROGRESS` are
+  exposed. Observers, keyframes, masks, text layers, and projects are not
+  exposed in the C API yet.
+- A render stops early only when the plugin polls `PF_ABORT` or
+  `PF_PROGRESS` and passes the cancel on. A plugin that never asks runs to
+  the end of the frame, and only ending its process stops it sooner.

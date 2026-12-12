@@ -279,6 +279,16 @@ pub type AexloEntryPoint = Option<
 	) -> i32,
 >;
 
+/// Asked by `PF_ABORT` whether the render should stop, for
+/// `aexlo_set_abort_callback`. Return `true` to cancel it. `user_data` is the
+/// pointer given with the callback.
+pub type AexloAbortFn = Option<unsafe extern "C" fn(user_data: *mut c_void) -> bool>;
+
+/// Told by `PF_PROGRESS` how far the render is, `current` out of `total`, for
+/// `aexlo_set_progress_callback`. Return `true` to cancel the render.
+/// `user_data` is the pointer given with the callback.
+pub type AexloProgressFn = Option<unsafe extern "C" fn(user_data: *mut c_void, current: i32, total: i32) -> bool>;
+
 #[cfg(test)]
 mod tests {
 	use super::*;

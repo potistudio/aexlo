@@ -184,6 +184,16 @@ typedef struct AexloImage {
   void *data;
 } AexloImage;
 
+// Asked by `PF_ABORT` whether the render should stop, for
+// `aexlo_set_abort_callback`. Return `true` to cancel it. `user_data` is the
+// pointer given with the callback.
+typedef bool (*AexloAbortFn)(void *user_data);
+
+// Told by `PF_PROGRESS` how far the render is, `current` out of `total`, for
+// `aexlo_set_progress_callback`. Return `true` to cancel the render.
+// `user_data` is the pointer given with the callback.
+typedef bool (*AexloProgressFn)(void *user_data, int32_t current, int32_t total);
+
 // A time, as After Effects passes it to a plugin: `value / scale` seconds,
 // in a comp whose frames last `step / scale` seconds. `step` and `scale`
 // must be positive. Frame `n` at 30 fps is `{ n, 1, 30 }`.
@@ -495,6 +505,37 @@ AexloStatus aexlo_set_layer_param(struct AexloInstance *fx,
 // # Safety
 // `fx` a live instance or NULL.
 AexloStatus aexlo_clear_layer_param(struct AexloInstance *fx, size_t index);
+
+// Set the function `PF_ABORT` asks whether the render should stop, as After
+// Effects asks whether the user cancelled. When it returns `true`, the
+// plugin's `PF_ABORT` call gets `PF_Interrupt_CANCEL`; a plugin that passes
+// it on ends the render, and `aexlo_render` returns `AEXLO_ERR_CANCELLED`.
+// Only plugins that poll `PF_ABORT` can be stopped this way. NULL removes
+// the callback, and the render is never asked to stop.
+//
+// The plugin calls it from any of its threads, during any command, so it
+// must be safe to call from several threads at once, must return quickly,
+// and must not call `aexlo_*` functions on the instance. It must not unwind
+// (a C++ exception) into aexlo.
+//
+// # Safety
+// `fx` a live instance or NULL. `callback` NULL or a function safe to call with
+// `user_data` as described, until the instance is freed or the callback is
+// replaced.
+AexloStatus aexlo_set_abort_callback(struct AexloInstance *fx,
+                                     AexloAbortFn callback,
+                                     void *user_data);
+
+// Set the function `PF_PROGRESS` reports the render's progress to,
+// `current` out of `total`. When it returns `true`, the render is cancelled
+// as with `aexlo_set_abort_callback`. NULL removes the callback. It is
+// called as the abort callback is, under the same rules.
+//
+// # Safety
+// As for `aexlo_set_abort_callback`.
+AexloStatus aexlo_set_progress_callback(struct AexloInstance *fx,
+                                        AexloProgressFn callback,
+                                        void *user_data);
 
 // Whether the plugin renders at `depth`, one of `AEXLO_DEPTH_*`: 8 bpc always,
 // 16 bpc when the plugin declared `PF_OutFlag_DEEP_COLOR_AWARE`, 32 bpc when

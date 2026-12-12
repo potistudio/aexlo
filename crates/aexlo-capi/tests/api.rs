@@ -672,3 +672,152 @@ fn a_layer_parameter_links_and_unlinks() {
 		assert_eq!(aexlo_free(fx), AEXLO_OK);
 	}
 }
+
+/// A plugin whose legacy render reports progress 1 of 4, then polls
+/// `PF_ABORT`, and returns the first error either gives, as plugins do.
+unsafe extern "C" fn polling(
+	cmd: i32,
+	in_data: *mut c_void,
+	out_data: *mut c_void,
+	_params: *mut c_void,
+	_output: *mut c_void,
+	_extra: *mut c_void,
+) -> i32 {
+	let in_data = in_data.cast::<PF_InData>();
+	let out_data = out_data.cast::<PF_OutData>();
+	unsafe {
+		match cmd {
+			c if c == PF_Cmd_PARAMS_SETUP => (*out_data).num_params = 1,
+			c if c == PF_Cmd_RENDER => {
+				let d = &*in_data;
+				let err = d.inter.progress.unwrap()(d.effect_ref, 1, 4);
+				if err != PF_Err_NONE as PF_Err {
+					return err;
+				}
+				return d.inter.abort.unwrap()(d.effect_ref);
+			}
+			_ => {}
+		}
+	}
+	PF_Err_NONE as PF_Err
+}
+
+/// What the callbacks were asked, and what they answer.
+#[derive(Default)]
+struct Asked {
+	aborts: std::sync::atomic::AtomicU32,
+	progress: std::sync::Mutex<Vec<(i32, i32)>>,
+	cancel_on_abort: std::sync::atomic::AtomicBool,
+	cancel_on_progress: std::sync::atomic::AtomicBool,
+}
+
+unsafe extern "C" fn on_abort(user: *mut c_void) -> bool {
+	let asked = unsafe { &*user.cast::<Asked>() };
+	asked.aborts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+	asked.cancel_on_abort.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+unsafe extern "C" fn on_progress(user: *mut c_void, current: i32, total: i32) -> bool {
+	let asked = unsafe { &*user.cast::<Asked>() };
+	asked.progress.lock().unwrap().push((current, total));
+	asked.cancel_on_progress.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn load_polling() -> *mut AexloInstance {
+	let mut fx = ptr::null_mut();
+	let status = unsafe { aexlo_load_entry(Some(polling), ptr::null(), &mut fx) };
+	assert_eq!(status, AEXLO_OK, "{}", last_error());
+	fx
+}
+
+#[test]
+fn the_abort_and_progress_callbacks_can_cancel_a_render() {
+	use std::sync::atomic::Ordering::SeqCst;
+
+	let fx = load_polling();
+	let other = load_polling();
+	let asked = Asked::default();
+	let user = (&raw const asked).cast_mut().cast::<c_void>();
+	unsafe {
+		assert_eq!(
+			aexlo_render(fx, AEXLO_RENDER_LEGACY),
+			AEXLO_OK,
+			"no callback, no cancel"
+		);
+
+		assert_eq!(aexlo_set_abort_callback(fx, Some(on_abort), user), AEXLO_OK);
+		assert_eq!(aexlo_set_progress_callback(fx, Some(on_progress), user), AEXLO_OK);
+		assert_eq!(aexlo_render(fx, AEXLO_RENDER_LEGACY), AEXLO_OK, "{}", last_error());
+		assert_eq!(asked.aborts.load(SeqCst), 1);
+		assert_eq!(*asked.progress.lock().unwrap(), [(1, 4)]);
+
+		asked.cancel_on_abort.store(true, SeqCst);
+		assert_eq!(aexlo_render(fx, AEXLO_RENDER_LEGACY), AEXLO_ERR_CANCELLED);
+		assert_eq!(
+			aexlo_render(other, AEXLO_RENDER_LEGACY),
+			AEXLO_OK,
+			"another instance has its own"
+		);
+		assert_eq!(asked.aborts.load(SeqCst), 2, "the other instance did not ask");
+
+		asked.cancel_on_abort.store(false, SeqCst);
+		asked.cancel_on_progress.store(true, SeqCst);
+		assert_eq!(aexlo_render(fx, AEXLO_RENDER_LEGACY), AEXLO_ERR_CANCELLED);
+		assert_eq!(
+			asked.aborts.load(SeqCst),
+			2,
+			"the plugin stopped at the progress report"
+		);
+
+		assert_eq!(aexlo_set_progress_callback(fx, None, ptr::null_mut()), AEXLO_OK);
+		assert_eq!(
+			aexlo_render(fx, AEXLO_RENDER_LEGACY),
+			AEXLO_OK,
+			"the progress callback is gone"
+		);
+		assert_eq!(aexlo_set_abort_callback(fx, None, ptr::null_mut()), AEXLO_OK);
+		asked.cancel_on_abort.store(true, SeqCst);
+		assert_eq!(
+			aexlo_render(fx, AEXLO_RENDER_LEGACY),
+			AEXLO_OK,
+			"the abort callback is gone"
+		);
+		assert_eq!(asked.aborts.load(SeqCst), 3);
+
+		assert_eq!(
+			aexlo_set_abort_callback(ptr::null_mut(), Some(on_abort), user),
+			AEXLO_ERR_INVALID_ARGUMENT
+		);
+		assert_eq!(aexlo_free(other), AEXLO_OK);
+		assert_eq!(aexlo_free(fx), AEXLO_OK);
+	}
+}
+
+#[test]
+fn a_freed_instance_leaves_no_callback_behind() {
+	let asked = Asked::default();
+	asked.cancel_on_abort.store(true, std::sync::atomic::Ordering::SeqCst);
+	let user = (&raw const asked).cast_mut().cast::<c_void>();
+	unsafe {
+		let fx = load_polling();
+		assert_eq!(aexlo_set_abort_callback(fx, Some(on_abort), user), AEXLO_OK);
+		assert_eq!(aexlo_free(fx), AEXLO_OK);
+		// The allocator often hands the freed address to the next instance.
+		let next = load_polling();
+		assert_eq!(aexlo_render(next, AEXLO_RENDER_LEGACY), AEXLO_OK);
+		assert_eq!(aexlo_free(next), AEXLO_OK);
+	}
+}
+
+#[test]
+fn the_callbacks_follow_the_thread_rule() {
+	let fx = load_polling();
+	let addr = fx as usize;
+	let status = std::thread::spawn(move || unsafe {
+		aexlo_set_abort_callback(addr as *mut AexloInstance, Some(on_abort), ptr::null_mut())
+	})
+	.join()
+	.unwrap();
+	assert_eq!(status, AEXLO_ERR_WRONG_THREAD);
+	assert_eq!(unsafe { aexlo_free(fx) }, AEXLO_OK);
+}

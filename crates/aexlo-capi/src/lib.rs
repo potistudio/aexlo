@@ -19,12 +19,15 @@
 //! - A panic inside aexlo returns `AEXLO_ERR_PANIC` instead of unwinding into
 //!   C. A crash inside the plugin cannot be caught: the plugin runs in the
 //!   caller's process.
+//! - Callbacks (`aexlo_set_abort_callback`, `aexlo_set_progress_callback`)
+//!   run on whichever thread the plugin calls from, and must be thread-safe.
 //! - Structs that may grow start with `struct_size`.
 
 #![warn(missing_docs, clippy::undocumented_unsafe_blocks)]
 // Tests call the unsafe conversions on buffers they own; their blocks need no proof.
 #![cfg_attr(test, allow(clippy::undocumented_unsafe_blocks))]
 
+mod callbacks;
 mod convert;
 mod status;
 mod types;
@@ -33,7 +36,7 @@ use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
 use std::thread::{self, ThreadId};
 
-use aexlo::{Downsample, Host, Loader, PixelDepthKind, PluginInstance, RenderPath, Time};
+use aexlo::{Downsample, Loader, PixelDepthKind, PluginInstance, RenderPath, Time};
 
 use convert::*;
 pub use status::*;
@@ -253,7 +256,7 @@ pub unsafe extern "C" fn aexlo_load(
 		let path = unsafe { CStr::from_ptr(path) }
 			.to_str()
 			.map_err(|_| Failure::invalid("path is not UTF-8"))?;
-		let loader = Host::get().loader(PathBuf::from(path));
+		let loader = callbacks::host().loader(PathBuf::from(path));
 		// SAFETY: the caller's contract.
 		unsafe { finish_load(loader, opts, out) }
 	})
@@ -276,7 +279,7 @@ pub unsafe extern "C" fn aexlo_load_entry(
 		let entry = entry.ok_or_else(|| Failure::invalid("entry is NULL"))?;
 		// SAFETY: `AexloEntryPoint` has the ABI of the SDK entry point, with
 		// its pointers spelled `void *`; the caller vouches for the function.
-		let loader = unsafe { Host::get().entry_loader_raw(entry as usize) };
+		let loader = unsafe { callbacks::host().entry_loader_raw(entry as usize) };
 		// SAFETY: the caller's contract.
 		unsafe { finish_load(loader, opts, out) }
 	})
@@ -299,7 +302,10 @@ pub unsafe extern "C" fn aexlo_free(fx: *mut AexloInstance) -> AexloStatus {
 			return Ok(());
 		}
 		// SAFETY: the caller's contract.
-		unsafe { check_owner(fx) }?;
+		let effect = unsafe { instance(fx) }?.effect_ref();
+		// Setdown may still ask the callbacks, so they are forgotten after it,
+		// even if it panics: the address is then free for another instance.
+		let _forget = callbacks::Forget(effect);
 		// SAFETY: made by `Box::into_raw` in `finish_load`, used from its
 		// owner thread, and the caller does not use it again.
 		drop(unsafe { Box::from_raw(fx) });
@@ -558,6 +564,59 @@ pub unsafe extern "C" fn aexlo_clear_layer_param(fx: *mut AexloInstance, index: 
 }
 
 // --- Rendering ---------------------------------------------------------------
+
+/// Set the function `PF_ABORT` asks whether the render should stop, as After
+/// Effects asks whether the user cancelled. When it returns `true`, the
+/// plugin's `PF_ABORT` call gets `PF_Interrupt_CANCEL`; a plugin that passes
+/// it on ends the render, and `aexlo_render` returns `AEXLO_ERR_CANCELLED`.
+/// Only plugins that poll `PF_ABORT` can be stopped this way. NULL removes
+/// the callback, and the render is never asked to stop.
+///
+/// The plugin calls it from any of its threads, during any command, so it
+/// must be safe to call from several threads at once, must return quickly,
+/// and must not call `aexlo_*` functions on the instance. It must not unwind
+/// (a C++ exception) into aexlo.
+///
+/// # Safety
+/// `fx` a live instance or NULL. `callback` NULL or a function safe to call with
+/// `user_data` as described, until the instance is freed or the callback is
+/// replaced.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_set_abort_callback(
+	fx: *mut AexloInstance,
+	callback: AexloAbortFn,
+	user_data: *mut std::ffi::c_void,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let effect = unsafe { instance_mut(fx) }?.effect_ref();
+		let callback = callback.map(|f| (Some(f), callbacks::UserData(user_data)));
+		callbacks::update(effect, |c| c.abort = callback);
+		Ok(())
+	})
+}
+
+/// Set the function `PF_PROGRESS` reports the render's progress to,
+/// `current` out of `total`. When it returns `true`, the render is cancelled
+/// as with `aexlo_set_abort_callback`. NULL removes the callback. It is
+/// called as the abort callback is, under the same rules.
+///
+/// # Safety
+/// As for `aexlo_set_abort_callback`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aexlo_set_progress_callback(
+	fx: *mut AexloInstance,
+	callback: AexloProgressFn,
+	user_data: *mut std::ffi::c_void,
+) -> AexloStatus {
+	guard(|| {
+		// SAFETY: the caller's contract.
+		let effect = unsafe { instance_mut(fx) }?.effect_ref();
+		let callback = callback.map(|f| (Some(f), callbacks::UserData(user_data)));
+		callbacks::update(effect, |c| c.progress = callback);
+		Ok(())
+	})
+}
 
 /// Whether the plugin renders at `depth`, one of `AEXLO_DEPTH_*`: 8 bpc always,
 /// 16 bpc when the plugin declared `PF_OutFlag_DEEP_COLOR_AWARE`, 32 bpc when
