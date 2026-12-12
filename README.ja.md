@@ -150,7 +150,17 @@ cargo build
 `aexlo.toml` に「この条件でこのプラグインをレンダリングする」という設定をプリセットとして一度記述すれば、`aexlo` CLI でテスト、ベンチマーク、プレビューを実行できます。
 詳細は[ツールキット仕様書](docs/toolkit.ja.md)を参照してください。
 
-CLI とツールキットのクレートは crates.io には公開していないため、CLI はリポジトリからインストールします。
+CLI とツールキットのクレートは crates.io には公開していません。各
+[リリース](https://github.com/potistudio/aexlo/releases) には、macOS（Apple Silicon と Intel）と
+Windows x64 向けのビルド済み `aexlo` を添付しています。アーカイブを展開し、`aexlo`（`aexlo.exe`）を
+`PATH` に置いてください。macOS 向けバイナリは署名していないため、Gatekeeper が起動を拒否する
+場合は隔離属性を外します。
+
+```bash
+xattr -dr com.apple.quarantine ./aexlo
+```
+
+Rust がある場合は、リポジトリからインストールできます。
 
 ```bash
 cargo install --git https://github.com/potistudio/aexlo aexlo-cli

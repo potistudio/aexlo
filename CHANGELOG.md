@@ -7,6 +7,12 @@ may break the API, and every breaking change is listed below.
 
 ## [Unreleased]
 
+### Added
+
+- Prebuilt `aexlo` binaries for macOS (Apple silicon and Intel) and Windows
+  x64, attached to every GitHub Release, so the CLI can be installed without a
+  Rust toolchain. `cargo install --git` still works.
+
 ## [0.4.0] - 2026-12-12
 
 ### Changed (breaking)

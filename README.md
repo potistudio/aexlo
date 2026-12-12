@@ -167,8 +167,17 @@ cargo build
 presets; the `aexlo` CLI then tests, benchmarks and previews them. The full
 specification is [docs/toolkit.md](https://github.com/potistudio/aexlo/blob/master/docs/toolkit.md).
 
-The CLI and its toolkit crates are not published on crates.io; install the CLI
-from the repository:
+The CLI and its toolkit crates are not published on crates.io. Every
+[release](https://github.com/potistudio/aexlo/releases) attaches a prebuilt
+`aexlo` for macOS (Apple silicon and Intel) and Windows x64: extract the
+archive and put `aexlo` (`aexlo.exe`) on `PATH`. The macOS binaries are
+unsigned, so if Gatekeeper refuses to run one, remove its quarantine attribute:
+
+```bash
+xattr -dr com.apple.quarantine ./aexlo
+```
+
+With Rust, you can install the CLI from the repository instead:
 
 ```bash
 cargo install --git https://github.com/potistudio/aexlo aexlo-cli
