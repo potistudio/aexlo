@@ -4,65 +4,18 @@ version = { workspace = true }
 edition = { workspace = true }
 rust-version = { workspace = true }
 
-description = "Load and run After Effects plugins outside of After Effects."
+description = "Unofficial host runtime for After Effects Effect Plug-in (.aex / .plugin). Load and render effects independently."
 license = { workspace = true }
 repository = { workspace = true }
-keywords = ["after-effects", "adobe", "vfx", "compositing", "plugin-host"]
-categories = ["emulators", "graphics", "multimedia::video", "development-tools::ffi", "rendering"]
 readme = "../../README.md"
-
-# After Effects plugins only exist for Windows and macOS, and docs.rs builds
-# every listed target on a Linux host. The Windows target is cross-compiled
-# there, so `build.rs` skips the SEH shim (`src/seh_call.cpp`, which includes
-# <windows.h>) when `DOCS_RS` is set; `cargo doc` does not link. Linux is not
-# listed because plugins cannot be loaded in a Linux process (see
-# `docs/wine.md`); the macOS build is the one docs.rs shows by default.
-[package.metadata.docs.rs]
-all-features = true
-targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
-default-target = "aarch64-apple-darwin"
-
-[features]
-# Colored stdout tracing of every suite call (see `core::diagnostics`).
-diagnostics = ["dep:chrono", "dep:colored"]
-# Serialize and Deserialize for the values a host sends to another process
-# (`aexlo-bridge`): ParamValue, ParamKind, PixelDepthKind and Time.
-serde = ["dep:serde"]
+keywords = ["after-effects", "adobe", "vfx", "compositing", "plugin-host"]
+categories = [
+  "emulators",
+  "graphics",
+  "multimedia::video",
+  "development-tools::ffi",
+  "rendering",
+]
 
 [dependencies]
-ab_glyph = "0.2.32"
-after-effects-sys = { workspace = true }
-bytemuck = "1.25.1"
-chrono = { workspace = true, optional = true }
-colored = { workspace = true, optional = true }
-dlopen2 = "0.8.2"
-log = { workspace = true }
-rayon = "1.12.0"
-serde = { workspace = true, optional = true }
-thiserror = "2.0.18"
-tiny-skia = { version = "0.11.4", default-features = false, features = [
-  "std",
-  "simd",
-] }
-xxhash-rust = { version = "0.8", features = ["xxh3"] }
-
-[build-dependencies]
-cc = "1"
-
-# Metal-backed GPU rendering is macOS-only; plugins that declare
-# PF_OutFlag2_SUPPORTS_GPU_RENDER_F32 are driven through it (see `gpu` module).
-[target.'cfg(target_os = "macos")'.dependencies]
-metal = "0.33.0"
-foreign-types = "0.5"
-objc = "0.2.7"
-
-# CUDA-backed GPU rendering on Windows/Linux. `dynamic-loading` dlopens the
-# NVIDIA driver at runtime, so building never requires the CUDA toolkit; the
-# `cuda-12040` pin selects a conservative driver-API binding set (R550+).
-[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
-cudarc = { version = "0.19.8", default-features = false, features = [
-  "std",
-  "driver",
-  "dynamic-loading",
-  "cuda-12040",
-] }
+after-effects-sys = "0.4.0"
