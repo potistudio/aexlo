@@ -134,15 +134,12 @@ pub trait Host: Send + Sync {
 
 ### 読み込み
 
-`PluginInstance` はロード済みの1つのプラグインを表し、公開されたコンストラクターやファクトリーメソッドを持ちません。
-読み込みの入口は `PluginLoader` で、設定を済ませて `.load()` を呼ぶと `PluginInstance` が得られます。
-
 ```rust
 // デフォルトの Host で最小構成の読み込み
-let mut fx: PluginInstance = PluginLoader::new(path).load()?;
+let mut fx: PluginInstance = PluginInstance::load(path)?;
 
-// setup 開始前に設定する
-let mut fx: PluginInstance = PluginLoader::new(path)
+// オプションを指定して読み込む（PluginLoader）
+let mut fx: PluginInstance = PluginInstance::builder(path)
     .host(host.clone())        // 省略可：省略するとデフォルトの Host を使う
     .id(EffectId(..))          // 省略可：省略すると aexlo が採番する
     .observer(obs, level)      // 省略可：setup コマンドから観測する
@@ -151,7 +148,7 @@ let mut fx: PluginInstance = PluginLoader::new(path)
     .load()?;                  // ここで GLOBAL_SETUP、PARAMS_SETUP、SEQUENCE_SETUP を実行する
 ```
 
-- インプロセスのエントリーポイント向けには `PluginLoader::from_entry(entry)` および `PluginLoader::from_entry_raw(addr)` を用意します。
+- インプロセスのエントリーポイント向けには `PluginInstance::builder_from_entry(entry)` および `builder_from_entry_raw(addr)` を用意します。
 - `.load()` を呼ぶまでは何も実行されません。
   プラグインは `SEQUENCE_SETUP` の時点で AEGP に問い合わせることがあるため、`EffectId` と `Host` はセットアップ開始前に決まっている必要があります。
 - Host は `Arc<dyn Host>` として渡します。
@@ -368,7 +365,6 @@ Motolii の事例からこの設計について分かること：
 | プロセス全体の Host（`Host::install`） | 同じプロセスで aexlo を使う独立した2つの利用者が衝突し、テストもそれぞれの Host を使えなくなる |
 | ビルダーではなく setup を遅延させる | 順序の制約が実行時エラーになる。どの呼び出しが setup を引き起こすか覚えておく必要があり、setup のエラーが無関係な呼び出しから表面化し、プラグインの副作用（ライセンスダイアログなど）がレンダリングの途中で起こりうる |
 | `Runtime` オブジェクト | 共有状態（AEGP の登録、persistent data）はプロセスに属するため、オブジェクトに包んでも所有関係を正しく表せない |
-| `PluginInstance` にファクトリーメソッドを置く（`PluginInstance::load`、`PluginInstance::builder`） | `PluginInstance` はロード済みの1つのプラグインを表すため、インスタンスが存在する前の設定と読み込みは別の `PluginLoader` に属する。インスタンス型から読み込むと、未ロードの設定と生きたインスタンスが混ざる |
 | インスタンス型を `Effect` または `EffectInstance` にする | `Effect` は組み込み先アプリ自身のドメイン型と衝突しやすく、`inspect` や `bench` のようにレンダリングを主目的としないツール視点ともズレる。`PluginInstance` はロード済みプラグインの生きた実体を表し、JUCE（`AudioPluginInstance`）などプラグインホスト領域の語彙とも一致する |
 | ガードなしの2メソッド `prepare(&req)` + `render_into(&req, ...)` | 異なる `RenderRequest` の誤指定、間の状態変更、未描画時の `pre_render_data` 解放漏れが実行時問題になる。`PreparedRender<'_>`（`Cpu` / `Gpu` の enum）ならこれらをコンパイル時と `Drop` で防げる |
 | `strict` モードを `aexlo` 本体に持つ | 割り当てリーク、チェックアウト規約、未書き込みピクセル、出力バッファの範囲外書き込みはいずれも `Observer` と非クリアの `render_into` だけで別クレートに外出しできる。残る `PF_NewWorld` のガードバンドだけのためにランタイム本体へ検査機構を抱え込む割に合わない |
