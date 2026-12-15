@@ -45,7 +45,7 @@ Any host API has to work within five constraints imposed by this model:
    synchronously.
 4. **No unwinding across FFI.** Neither a Rust panic nor a structured
    exception may cross the FFI boundary.
-5. **Thread and process boundaries.** An effect instance is `!Send`, and on
+5. **Thread and process boundaries.** `PluginInstance` is `!Send`, and on
    Linux a Windows plugin runs in another process under Wine.
 
 Because of these constraints, the replaceable unit in this design is a
@@ -78,7 +78,7 @@ trait expressed in host semantics rather than raw C function tables.
 
 - **The ABI:** suites and their versions, conversion between Rust values and
   C structs, handle and memory lifetimes, and the FFI boundary.
-- **The effect instance:** the loaded plugin library and the plugin's own
+- **The plugin instance:** the loaded plugin library and the plugin's own
   state (`global_data`, `sequence_data`, and UI contexts).
 - **Parameter state:** values and tracks, evaluating them with After Effects'
   keyframe semantics, serving them through every SDK path (`params[]`,
@@ -87,8 +87,11 @@ trait expressed in host semantics rather than raw C function tables.
 - **Plugin writes:** showing a plugin its own writes while its command is
   running, then committing them to the Host as a single change set when the
   command ends.
-- **Execution and tooling:** command order, built-in SDK computations
-  (iterate, transform, sampling), strict mode, and observation.
+- **Execution and observation:** command order, built-in SDK computations
+  (iterate, transform, sampling), observation (`Observer`), and minimal
+  inspection hooks (`debug_state`, `read_allocation`) for tools such as
+  `inspect`. Strict-mode checks live outside `aexlo` in a separate crate built
+  on `Observer` and `render_into`.
 
 ### Host
 
@@ -138,7 +141,7 @@ pub trait Host: Send + Sync {
     // Pixels.
     fn frame(&self, req: &FrameRequest) -> HostResult<Image> { Err(HostError::Unsupported) }
     // On Unsupported, aexlo uploads the result of frame().
-    fn frame_gpu(&self, req: &FrameRequest) -> HostResult<DeviceImage> { Err(HostError::Unsupported) }
+    fn frame_gpu(&self, req: &FrameRequest) -> HostResult<GpuImage> { Err(HostError::Unsupported) }
 
     // On Unsupported, aexlo creates its own GPU device.
     fn gpu_device(&self) -> HostResult<GpuDevice> { Err(HostError::Unsupported) }
@@ -155,54 +158,143 @@ pub trait Host: Send + Sync {
 ### Loading
 
 ```rust
-let mut fx: EffectInstance = aexlo::loader(path)
-    .host(host.clone())   // optional: uses a default Host when omitted
-    .id(EffectId(..))     // optional: aexlo assigns one when omitted
-    .load()?;             // runs GLOBAL_SETUP, PARAMS_SETUP, SEQUENCE_SETUP
+// Minimal load with the default Host.
+let mut fx: PluginInstance = PluginInstance::load(path)?;
+
+// Configured load via PluginLoader.
+let mut fx: PluginInstance = PluginInstance::builder(path)
+    .host(host.clone())        // optional: uses a default Host when omitted
+    .id(EffectId(..))          // optional: aexlo assigns one when omitted
+    .observer(obs, level)      // optional: observe setup commands too
+    .keep_loaded(true)         // optional: keep the library mapped on drop
+    .parallel_iterate(true)    // optional: run iterate callbacks in parallel
+    .load()?;                  // runs GLOBAL_SETUP, PARAMS_SETUP, SEQUENCE_SETUP
 ```
 
+- For in-process entry points, use `PluginInstance::builder_from_entry(entry)`
+  and `builder_from_entry_raw(addr)`.
 - Nothing runs before `.load()`. Both the `EffectId` and the `Host` must be
   known before setup begins, because a plugin may already query AEGP during
-  `SEQUENCE_SETUP`. Other load-time settings (observer, strict mode, keeping
-  the library loaded) go on the same builder chain.
+  `SEQUENCE_SETUP`.
 - The Host is passed as `Arc<dyn Host>`: multiple instances share it, and
   each instance keeps it alive while the plugin may call back.
 - There is no process-wide Host. A set-once global would stop two independent
   crates in the same process from both using aexlo, and would stop tests from
   each using their own Host. An application with several documents tells them
   apart with `EffectId`.
-- `EffectId` names the effect in the Host's world. An application whose Host
-  answers no AEGP queries can omit it.
+- `EffectId` names an effect in the Host's AEGP world (layers and comps).
+  Because AEGP queries can also inspect other effects on a layer beyond the
+  currently loaded `PluginInstance`, the type stays `EffectId` rather than
+  `InstanceId`. An application whose Host answers no AEGP queries can omit it.
+- Teardown (`GPU_DEVICE_SETDOWN`, `SEQUENCE_SETDOWN`, arbitrary-data disposal,
+  `GLOBAL_SETDOWN`) runs on `Drop`. For simple single-frame processing without
+  writing a custom `Host`, aexlo can provide a small built-in `Host` helper
+  (such as `StaticHost`) rather than keeping frame state on `PluginInstance`.
 
-### Parameters
+### Metadata and capabilities
+
+Static metadata and capabilities established during `GLOBAL_SETUP` and
+`PARAMS_SETUP` live in `PluginInfo`, leaving only command-bearing or dynamic
+queries as separate methods:
+
+```rust
+fx.id() -> EffectId;
+fx.info() -> &PluginInfo;              // version, out_flags, out_flags2, supported_depths,
+                                       // supported_pixel_formats, supports_smart_render(),
+                                       // supports_gpu(), has_options_button(), has_custom_ui()
+fx.options_button_name() -> Option<&str>;
+fx.about(&mut self) -> Result<String>; // dispatches PF_Cmd_ABOUT
+```
+
+### Parameters and UI commands
 
 After loading, the caller reads the plugin's declared parameter definitions
 and populates aexlo's parameter state with static values or keyframed tracks:
 
 ```rust
+// Definitions (including dynamic UI flag updates from PF_UpdateParamUI).
 fx.param_defs() -> &[ParamDef];
-fx.set_param(index, ParamValue)?;
-fx.set_param_track(index, Track<ParamValue>)?;
+fx.param_def(index: usize) -> Option<&ParamDef>;
+fx.param_indices(name: &str) -> Vec<usize>;
+
+// State (layer parameters take ParamValue::Layer(Option<LayerId>)).
+fx.set_param(index: usize, value: ParamValue) -> Result<()>;
+fx.set_param_track(index: usize, track: Track<ParamValue>) -> Result<()>;
+fx.param_at(index: usize, time: TimePoint) -> Option<ParamValue>;
+fx.param_track(index: usize) -> Option<&Track<ParamValue>>;
+
+// UI commands (time is passed as an argument, not stored on the instance).
+fx.user_changed_param(index: usize, time: Time) -> Result<()>;
+fx.update_params_ui(time: Time) -> Result<()>;
+fx.open_options_dialog(time: Time) -> Result<String>; // PF_Cmd_DO_DIALOG
+
+fx.draw_custom_ui(index: usize, time: Time, size: (u32, u32)) -> Result<CustomUiDraw>;
+fx.send_custom_ui_event(index: usize, time: Time, event: &CustomUiEvent) -> Result<CustomUiResponse>;
 ```
+
+- `ParamDef` carries kind-specific attributes (slider ranges, popup choices,
+  button labels, custom-UI sizes), avoiding a proliferation of per-index
+  getters on `PluginInstance`.
+- Because current time is no longer mutable state on the instance, reading a
+  parameter value uses `param_at(index, time)`, and UI commands take
+  `time: Time`.
 
 ### Rendering
 
 ```rust
-let spec: OutputSpec = fx.prepare(&RenderRequest { time, downsample, region, depth })?;
-fx.render_into(&req, &mut ImageMut, &dyn RenderControl)?;
-fx.render_into_device(&req, &mut DeviceImageMut, &dyn RenderControl)?;
-let img: Image = fx.render(&req, &dyn RenderControl)?;   // prepare + render_into
+pub struct RenderRequest {
+    pub time: Time,
+    pub downsample: (Downsample, Downsample),
+    pub region: Option<Rect>,
+    pub depth: PixelDepthKind,
+    pub path: RenderPath,              // defaults to Auto; tools can force Legacy / Smart / Gpu
+}
+
+pub trait RenderMonitor: Send + Sync {
+    fn is_cancelled(&self) -> bool { false }
+    fn progress(&self, _current: i32, _total: i32) {}
+}
+// AtomicBool implements RenderMonitor out of the box.
+
+// Single-step: aexlo allocates the output Image.
+let img: Image = fx.render(&req, monitor)?; // monitor: Option<&dyn RenderMonitor>
+
+// Two-step: resolve output spec first, then render directly into caller memory.
+let prep: PreparedRender<'_> = fx.prepare(&req, monitor)?;
+let spec: &OutputSpec = prep.spec();
+
+// CPU-only callers (automatically reads back if rendered on GPU):
+prep.render_into(&mut img.as_mut())?;
+
+// GPU-aware callers:
+match fx.prepare(&req, monitor)? {
+    PreparedRender::Gpu(gpu) => gpu.render_into(&mut gpu_img.as_mut())?,
+    PreparedRender::Cpu(cpu) => cpu.render_into(&mut cpu_img.as_mut())?,
+}
 ```
 
-- Time is an argument rather than mutable state on the instance, matching how
-  After Effects passes it in `in_data`.
-- Abort checks and progress reporting belong to one render rather than to the
-  Host, so they are passed in as `&dyn RenderControl`.
+- Time is an argument in `RenderRequest` rather than mutable state on the
+  instance, matching how After Effects passes it in `in_data`.
+- Cooperative cancellation (`PF_ABORT`) and progress reporting (`PF_PROGRESS`)
+  belong to one render rather than to the Host, so they are passed in as
+  `Option<&dyn RenderMonitor>`. Cancellation has a single source of truth in
+  `is_cancelled()`, which aexlo also checks right after `progress()` to return
+  `PF_Interrupt_CANCEL`. `AtomicBool` implements `RenderMonitor`, so callers
+  that only need cancellation can pass `Some(&cancel)` without defining a type.
 - The output rectangle is not known until after pre-render (`result_rect`;
-  for example, a glow expands past its input), so rendering into a caller's
-  buffer takes two steps: `prepare` to determine the output spec, followed by
-  `render_into` or `render_into_device`. `render()` runs both steps and
-  allocates the output `Image`.
+  for example, a glow expands past its input). Two-step rendering uses
+  `PreparedRender<'_>`, an RAII guard that borrows `&mut PluginInstance`:
+  - Exclusive borrowing prevents intervening mutations between `prepare` and
+    `render_into`, and consuming `self` prevents rendering twice or with a
+    mismatched request.
+  - Dropping an unused `PreparedRender` releases `pre_render_data`
+    automatically.
+  - Splitting into `PreparedRender::Gpu(GpuRender<'_>)` and
+    `PreparedRender::Cpu(CpuRender<'_>)` makes passing the wrong buffer kind a
+    compile-time error, while CPU-only callers can call
+    `PreparedRender::render_into(&mut ImageMut)` without matching.
+  - `fx.render(&req, monitor)` combines `prepare`, allocation, and
+    `render_into`.
 
 ### Images
 
@@ -210,29 +302,52 @@ let img: Image = fx.render(&req, &dyn RenderControl)?;   // prepare + render_int
 pub struct Image;              // owned
 pub struct ImageRef<'a>;       // shared borrow, with rowbytes
 pub struct ImageMut<'a>;       // mutable borrow, with rowbytes
-pub struct DeviceImage;        // on the Host's or aexlo's GPU device
-pub struct DeviceImageMut<'a>;
-pub fn convert(src: &ImageRef, dst: &mut RgbaMut);
+pub struct GpuImage;           // on the Host's or aexlo's GPU device
+pub struct GpuImageMut<'a>;
+// Explicit conversion to RGBA via ImageRef::write_rgba8 or pixel::convert.
 ```
 
 - Every image uses After Effects' pixel layout: ARGB channel order with After
   Effects' value ranges (8 bpc `0..=255`, 16 bpc `0..=32768`, 32 bpc float).
   Enforcing this in the types ensures `render_into` never converts behind the
-  caller's back; a caller that wants RGBA calls `convert` explicitly.
-- aexlo copies image buffers only when the caller opts into a path that
-  requires it: strict mode (guard bands and poison bytes need a dedicated
-  buffer) and the GPU path.
+  caller's back; a caller that wants RGBA converts explicitly.
+- CPU `render_into` passes the caller's `ImageMut` buffer directly to the
+  plugin without clearing or copying it. aexlo copies image buffers only when
+  uploading or reading back on the GPU path.
 - These types are deliberately not called `Layer`, which is what AEGP calls a
-  layer.
+  layer. Likewise, the GPU types are named `GpuImage` rather than
+  `DeviceImage` to avoid colliding with CUDA's Host/Device terminology when
+  `Host` already names the embedding-application trait.
 
 ### GPU
 
 In After Effects, the host picks the GPU device and the plugin uses it
 through the GPU Device Suite, so device ownership belongs to the Host. GPU
 buffers cannot be shared across different contexts, which is why `frame_gpu`
-only makes sense when the Host also provides `gpu_device`. A Host that
-provides neither gets today's behavior: aexlo owns the device and uploads
-frames from the CPU.
+and `PreparedRender::Gpu` only apply when the Host also provides `gpu_device`.
+A Host that provides neither gets today's behavior: aexlo owns the device and
+uploads/reads back CPU frames internally.
+
+### Observation and inspection
+
+```rust
+fx.set_observer(observer: Option<Arc<dyn Observer>>, level: ObserveLevel);
+fx.set_parallel_iterate(parallel: bool);
+fx.parallel_iterate() -> bool;
+fx.debug_state() -> DebugState;
+fx.read_allocation(address: usize, offset: usize, len: usize) -> Option<Vec<u8>>;
+```
+
+- Strict mode (`Strict`, `StrictReport`, `finish`) is removed from `aexlo`
+  itself. Allocation-leak and checkout-protocol checks live in an external
+  crate on top of `Observer` (with `address` added to `CheckoutEvent`), and
+  unwritten-pixel and output guard-band checks work outside `aexlo` by
+  pre-filling and padding the `ImageMut` passed to `render_into`. Guard bands
+  around plugin-allocated scratch worlds (`PF_NewWorld`) cannot be layered on
+  from outside and are deliberately dropped.
+- `debug_state()` exposes a low-level snapshot (`global_data`, `sequence_data`,
+  last `PF_OutData`) for tools like `aexlo inspect`, clearly distinguished from
+  serializable effect state.
 
 ## 5. Rules every Host method follows
 
@@ -248,7 +363,7 @@ frames from the CPU.
 - **Typed IDs and extensible enums.** IDs are typed (`EffectId`, `LayerId`,
   ...), and SDK enums are `#[non_exhaustive]` with a `Raw(i32)` escape.
 - **No re-entrancy into the calling instance.** A Host method is never handed
-  the `EffectInstance` that triggered the callback, so it cannot touch that
+  the `PluginInstance` that triggered the callback, so it cannot touch that
   instance while a command is running.
 - **`Send + Sync`.** Plugins may call SDK suites from threads they spawn
   themselves.
@@ -302,7 +417,7 @@ What Motolii shows about this design:
    asks for pixels at another time cannot be served today.
 3. **`RenderRequest` matches how Motolii renders today.** It already sets
    time, size, and downsample right before rendering each frame.
-4. **ARGB image types with an explicit `convert` fit naturally.** Motolii
+4. **ARGB image types with explicit conversion fit naturally.** Motolii
    already converts to and from RGBA itself.
 5. **Time handling needs helpers.** Motolii detects NTSC frame rates (23.976,
    29.97, 59.94) by hand.
@@ -322,3 +437,7 @@ What Motolii shows about this design:
 | A process-wide Host (`Host::install`) | Two independent users of aexlo in one process would collide, and tests could not each use their own Host. |
 | Deferred setup instead of a builder | Turns ordering constraints into runtime errors: callers must remember which calls trigger setup, setup errors surface from unrelated calls, and plugin side effects (such as license dialogs) can happen mid-render. |
 | A `Runtime` object | Shared state (AEGP registrations, persistent data) belongs to the process; wrapping it in an object would not express its ownership. |
+| Naming the instance `Effect` or `EffectInstance` | `Effect` collides with the embedding application's own model and frames the type around compositing, whereas tools like `inspect` and `bench` drive a loaded plugin without rendering as their primary goal. `PluginInstance` names a live loaded plugin and matches plugin-host conventions (such as JUCE's `AudioPluginInstance`). |
+| Unguarded two-step `prepare(&req)` + `render_into(&req, ...)` | Lets callers pass a different `RenderRequest`, mutate the instance in between, or leak `pre_render_data` on early exit. `PreparedRender<'_>` (`Cpu` / `Gpu`) prevents all three at compile time and cleans up in `Drop`. |
+| Keeping strict mode inside `aexlo` | Leak tracking, checkout checks, unwritten-pixel detection, and output guard bands all work in an external crate built on `Observer` and non-clearing `render_into`. Only `PF_NewWorld` scratch-world guard bands require internal hooks, which is not worth coupling tooling into the runtime. |
+| Naming GPU/render types `DeviceImage` and `RenderControl` | "Device" invokes CUDA's Host/Device pair when `Host` already names the embedding-application trait (`GpuImage` avoids the clash). `RenderControl` overstates cooperative cancellation and progress notification (`RenderMonitor` matches what it actually does). |

@@ -41,7 +41,7 @@ After Effects のエフェクトプラグインが公開する入口は、`Effec
 4. **FFI 境界を越える巻き戻しの禁止。**
    Rust の panic も構造化例外も FFI 境界を越えられません。
 5. **スレッドとプロセスの境界。**
-   エフェクトインスタンスは `!Send` であり、Linux では Windows 向けプラグインが Wine 下の別プロセスで動きます。
+   プラグインインスタンス（`PluginInstance`）は `!Send` であり、Linux では Windows 向けプラグインが Wine 下の別プロセスで動きます。
 
 こうした制約があるため、この設計で差し替える単位は SDK スイートではなく**意味**です。
 組み込み先アプリケーションが実装するのは生の C 関数表ではなく、ホストの意味論で表した Rust トレイトです。
@@ -67,10 +67,10 @@ After Effects のエフェクトプラグインが公開する入口は、`Effec
 ### aexlo
 
 - **ABI：** スイートとそのバージョン、Rust の値と C 構造体の相互変換、ハンドルとメモリの寿命、FFI 境界。
-- **エフェクトインスタンス：** 読み込んだプラグインライブラリと、プラグイン自身の状態（`global_data`、`sequence_data`、UI コンテキスト）。
+- **プラグインインスタンス：** 読み込んだプラグインライブラリと、プラグイン自身の状態（`global_data`、`sequence_data`、UI コンテキスト）。
 - **パラメータの状態：** 値とトラック、After Effects のキーフレームの意味論による評価、SDK の全経路（`params[]`、`PF_CHECKOUT_PARAM`、AEGP ストリーム、Keyframe Suite、Param Utils Suite）への供給、型チェック、プラグインが読み取った時刻の記録。
 - **プラグインの書き込み：** コマンドの実行中はプラグイン自身の書き込み結果をプラグインに見せ続け、コマンド終了時に1つの変更セットとして Host へ確定する処理。
-- **実行制御とツール機能：** コマンドの順序、SDK 組み込みの計算（iterate、transform、sampling）、strict モード、観測（observation）。
+- **実行制御と観測：** コマンドの順序、SDK 組み込みの計算（iterate、transform、sampling）、観測（`Observer`）、および `inspect` 向けの最小限の検査（`debug_state`、`read_allocation`）。strict モードの検査は `aexlo` 本体から外し、`Observer` と `render_into` の上に別クレートで実装します。
 
 ### Host
 
@@ -118,7 +118,7 @@ pub trait Host: Send + Sync {
     // ピクセル
     fn frame(&self, req: &FrameRequest) -> HostResult<Image> { Err(HostError::Unsupported) }
     // Unsupported の場合、aexlo が frame() の結果をアップロードする
-    fn frame_gpu(&self, req: &FrameRequest) -> HostResult<DeviceImage> { Err(HostError::Unsupported) }
+    fn frame_gpu(&self, req: &FrameRequest) -> HostResult<GpuImage> { Err(HostError::Unsupported) }
 
     // Unsupported の場合、aexlo が自前で GPU デバイスを作る
     fn gpu_device(&self) -> HostResult<GpuDevice> { Err(HostError::Unsupported) }
@@ -135,48 +135,119 @@ pub trait Host: Send + Sync {
 ### 読み込み
 
 ```rust
-let mut fx: EffectInstance = aexlo::loader(path)
-    .host(host.clone())   // 省略可：省略するとデフォルトの Host を使う
-    .id(EffectId(..))     // 省略可：省略すると aexlo が採番する
-    .load()?;             // ここで GLOBAL_SETUP、PARAMS_SETUP、SEQUENCE_SETUP を実行する
+// デフォルトの Host で最小構成の読み込み
+let mut fx: PluginInstance = PluginInstance::load(path)?;
+
+// オプションを指定して読み込む（PluginLoader）
+let mut fx: PluginInstance = PluginInstance::builder(path)
+    .host(host.clone())        // 省略可：省略するとデフォルトの Host を使う
+    .id(EffectId(..))          // 省略可：省略すると aexlo が採番する
+    .observer(obs, level)      // 省略可：setup コマンドから観測する
+    .keep_loaded(true)         // 省略可：drop 時にライブラリをアンロードしない
+    .parallel_iterate(true)    // 省略可：iterate コールバックの並列実行
+    .load()?;                  // ここで GLOBAL_SETUP、PARAMS_SETUP、SEQUENCE_SETUP を実行する
 ```
 
+- インプロセスのエントリーポイント向けには `PluginInstance::builder_from_entry(entry)` および `builder_from_entry_raw(addr)` を用意します。
 - `.load()` を呼ぶまでは何も実行されません。
   プラグインは `SEQUENCE_SETUP` の時点で AEGP に問い合わせることがあるため、`EffectId` と `Host` はセットアップ開始前に決まっている必要があります。
-  読み込み時に決める他の設定（observer、strict モード、ライブラリをアンロードしない設定）も同じビルダーチェーンに並べます。
 - Host は `Arc<dyn Host>` として渡します。
   複数のインスタンスで共有でき、プラグインが呼び返す可能性がある間は各インスタンスが Host を生かし続けます。
 - プロセス全体のグローバルな Host は置きません。
   一度しか設定できないグローバルがあると、同一プロセス内の独立した2つの crate が両方とも aexlo を使うことができず、テストもそれぞれ独自の Host を使えなくなります。
   1つのアプリケーションが複数のドキュメントを扱う場合は、`EffectId` で区別します。
-- `EffectId` は Host の世界におけるエフェクトの識別子です。
+- `EffectId` は Host の世界（AEGP のレイヤーやコンポジションの中）におけるエフェクトの識別子です。
+  ロード中の自インスタンス以外のエフェクトを参照する AEGP 問い合わせにも使うため、名前は `InstanceId` ではなく `EffectId` とします。
   AEGP の問い合わせに答えない Host では省略できます。
+- 終了処理（`GPU_DEVICE_SETDOWN`、`SEQUENCE_SETDOWN`、arbitrary data 破棄、`GLOBAL_SETDOWN`）は `Drop` が担います。
+  Host を自前で実装せずに1枚の画像だけ処理したい簡易用途には、`PluginInstance` に状態を持たせず、組み込みの薄い `Host` 実装（`StaticHost` 等）を別型として提供します。
 
-### パラメータ
+### メタデータと能力
+
+`GLOBAL_SETUP` と `PARAMS_SETUP` で確定する静的な情報と対応機能は `PluginInfo` に集約し、コマンド実行を伴う `about` や動的に変わり得る項目だけを個別メソッドとします。
+
+```rust
+fx.id() -> EffectId;
+fx.info() -> &PluginInfo;              // version, out_flags, out_flags2, supported_depths,
+                                       // supported_pixel_formats, supports_smart_render(),
+                                       // supports_gpu(), has_options_button(), has_custom_ui()
+fx.options_button_name() -> Option<&str>;
+fx.about(&mut self) -> Result<String>; // PF_Cmd_ABOUT を実行
+```
+
+### パラメータと UI コマンド
 
 読み込み後、呼び出し側はプラグインが宣言したパラメータ定義を読み取り、固定値やキーフレーム付きのトラックを aexlo のパラメータ状態へ設定します。
 
 ```rust
+// 定義（PF_UpdateParamUI 等の動的変更も反映した最新状態）
 fx.param_defs() -> &[ParamDef];
-fx.set_param(index, ParamValue)?;
-fx.set_param_track(index, Track<ParamValue>)?;
+fx.param_def(index: usize) -> Option<&ParamDef>;
+fx.param_indices(name: &str) -> Vec<usize>;
+
+// 状態（レイヤーパラメータの参照先は ParamValue::Layer(Option<LayerId>)）
+fx.set_param(index: usize, value: ParamValue) -> Result<()>;
+fx.set_param_track(index: usize, track: Track<ParamValue>) -> Result<()>;
+fx.param_at(index: usize, time: TimePoint) -> Option<ParamValue>;
+fx.param_track(index: usize) -> Option<&Track<ParamValue>>;
+
+// UI コマンド（時刻はインスタンス状態に持たず引数で渡す）
+fx.user_changed_param(index: usize, time: Time) -> Result<()>;
+fx.update_params_ui(time: Time) -> Result<()>;
+fx.open_options_dialog(time: Time) -> Result<String>; // PF_Cmd_DO_DIALOG
+
+fx.draw_custom_ui(index: usize, time: Time, size: (u32, u32)) -> Result<CustomUiDraw>;
+fx.send_custom_ui_event(index: usize, time: Time, event: &CustomUiEvent) -> Result<CustomUiResponse>;
 ```
+
+- `ParamDef` は型ごとの属性（スライダーの範囲、ポップアップの選択肢、ボタンのラベル、カスタム UI のサイズなど）を内包するため、index ごとの個別 getter を `PluginInstance` に並べません。
+- 時刻をインスタンス状態から外したため、キーフレーム付きパラメータの値読み取りは `param_at(index, time)` に統一し、`user_changed_param` などのコマンドも `time: Time` を受け取ります。
 
 ### レンダリング
 
 ```rust
-let spec: OutputSpec = fx.prepare(&RenderRequest { time, downsample, region, depth })?;
-fx.render_into(&req, &mut ImageMut, &dyn RenderControl)?;
-fx.render_into_device(&req, &mut DeviceImageMut, &dyn RenderControl)?;
-let img: Image = fx.render(&req, &dyn RenderControl)?;   // prepare + render_into
+pub struct RenderRequest {
+    pub time: Time,
+    pub downsample: (Downsample, Downsample),
+    pub region: Option<Rect>,
+    pub depth: PixelDepthKind,
+    pub path: RenderPath,              // デフォルトは Auto（ツール用に Legacy / Smart / Gpu も指定可）
+}
+
+pub trait RenderMonitor: Send + Sync {
+    fn is_cancelled(&self) -> bool { false }
+    fn progress(&self, _current: i32, _total: i32) {}
+}
+// AtomicBool には標準で RenderMonitor を実装する
+
+// 1段階：出力 Image を aexlo が確保する
+let img: Image = fx.render(&req, monitor)?; // monitor: Option<&dyn RenderMonitor>
+
+// 2段階：出力仕様を確定してから、呼び出し側のバッファへ直接描かせる
+let prep: PreparedRender<'_> = fx.prepare(&req, monitor)?;
+let spec: &OutputSpec = prep.spec();
+
+// CPU のみ使う呼び出し側（GPU で実行された場合も自動 readback）
+prep.render_into(&mut img.as_mut())?;
+
+// GPU バッファを直接扱う呼び出し側
+match fx.prepare(&req, monitor)? {
+    PreparedRender::Gpu(gpu) => gpu.render_into(&mut gpu_img.as_mut())?,
+    PreparedRender::Cpu(cpu) => cpu.render_into(&mut cpu_img.as_mut())?,
+}
 ```
 
-- 時刻はインスタンスの状態ではなく引数として渡します。
+- 時刻はインスタンスの状態ではなく `RenderRequest` の引数として渡します。
   After Effects の `in_data` と同じ扱いです。
-- 中断（abort）の確認と進捗の通知は Host ではなく1回のレンダリングに属するため、`&dyn RenderControl` として渡します。
+- 協調的キャンセル（`PF_ABORT`）と進捗通知（`PF_PROGRESS`）は Host ではなく1回のレンダリングに属するため、`Option<&dyn RenderMonitor>` として渡します。
+  キャンセル判定は `is_cancelled()` に一本化し、`PF_PROGRESS` の直後にも aexlo がこれを確認して `PF_Interrupt_CANCEL` を返します。
+  `AtomicBool` に `RenderMonitor` を実装しておくことで、キャンセルだけが欲しい呼び出し側はトレイト実装なしで `Some(&cancel)` を渡せます。
 - 出力の矩形（`result_rect`）はプリレンダリングの後でないと確定しません（例えばグローは入力の外へ広がります）。
-  そのため、呼び出し側が用意したバッファへ描かせる場合は、`prepare` で出力仕様を得てから `render_into` または `render_into_device` を呼ぶ2段階になります。
-  `render()` は両方をまとめて実行し、出力用の `Image` を確保します。
+  2段階レンダリングには `PreparedRender<'_>`（`&mut PluginInstance` を排他借用する RAII ガード）を使います。
+  - `prepare` と `render_into` の間に他の操作が割り込むことや、2回レンダリングすることをコンパイル時に防ぎます。
+  - 途中で破棄された場合も `Drop` で `pre_render_data` を確実に解放します。
+  - `PreparedRender::Gpu(GpuRender<'_>)` / `PreparedRender::Cpu(CpuRender<'_>)` に分けることで、CPU 用に準備したのに GPU バッファを渡す不整合を型レベルで防ぎつつ、CPU しか扱わない利用者は `PreparedRender::render_into(&mut ImageMut)` で `match` なしに書けます。
+  - `fx.render(&req, monitor)` は `prepare` とバッファ確保、`render_into` をまとめたショートカットです。
 
 ### 画像
 
@@ -184,25 +255,41 @@ let img: Image = fx.render(&req, &dyn RenderControl)?;   // prepare + render_int
 pub struct Image;              // 所有
 pub struct ImageRef<'a>;       // 共有借用、rowbytes あり
 pub struct ImageMut<'a>;       // 可変借用、rowbytes あり
-pub struct DeviceImage;        // Host または aexlo の GPU デバイス上
-pub struct DeviceImageMut<'a>;
-pub fn convert(src: &ImageRef, dst: &mut RgbaMut);
+pub struct GpuImage;           // Host または aexlo の GPU デバイス上
+pub struct GpuImageMut<'a>;
+// RGBA への変換は ImageRef::write_rgba8 や pixel::convert で明示的に行う
 ```
 
 - 画像はすべて After Effects のピクセルレイアウトを使います。
   チャンネル順は ARGB で、値域も After Effects に合わせます（8 bpc は `0..=255`、16 bpc は `0..=32768`、32 bpc は float）。
   型によってこれを強制しているため、`render_into` が呼び出し側の知らないうちに形式変換することはありません。
-  RGBA が必要な場合は明示的に `convert` を呼びます。
-- aexlo が画像バッファをコピーするのは、呼び出し側がコピーを要する経路を選んだときだけです。
-  具体的には、strict モード（番兵領域と poison バイトに専用バッファが必要）と GPU 経路です。
+  RGBA が必要な場合は明示的に変換を呼びます。
+- CPU の `render_into` は、呼び出し側の `ImageMut` バッファを事前クリアもコピーもせず、そのままプラグインへ渡します。
+  aexlo が画像バッファをコピーするのは GPU 経路でのアップロード／リードバック時だけです。
 - これらの型を `Layer` とは呼びません。
   AEGP のレイヤーと名前が重なるためです。
+  また GPU 側の型は `Host` トレイトとの語彙衝突を避けるため `DeviceImage` ではなく `GpuImage` とします。
 
 ### GPU
 
 After Effects ではホストが GPU デバイスを選び、プラグインは GPU Device Suite を通じてそれを使うため、デバイスの所有権は Host にあります。
-異なるコンテキスト間では GPU バッファを共有できないので、`frame_gpu` が意味を持つのは Host が `gpu_device` も提供する場合に限られます。
-どちらも提供しない Host では現在と同じ動作になり、aexlo がデバイスを所有して CPU からフレームをアップロードします。
+異なるコンテキスト間では GPU バッファを共有できないので、`frame_gpu` と `PreparedRender::Gpu` が意味を持つのは Host が `gpu_device` も提供する場合に限られます。
+どちらも提供しない Host では現在と同じ動作になり、aexlo が自前のデバイスで実行して CPU バッファへ読み戻します。
+
+### 観測と検査
+
+```rust
+fx.set_observer(observer: Option<Arc<dyn Observer>>, level: ObserveLevel);
+fx.set_parallel_iterate(parallel: bool);
+fx.parallel_iterate() -> bool;
+fx.debug_state() -> DebugState;
+fx.read_allocation(address: usize, offset: usize, len: usize) -> Option<Vec<u8>>;
+```
+
+- `aexlo` 本体は strict モード（`Strict` / `StrictReport` / `finish`）を持ちません。
+  割り当てリークとチェックアウト規約違反の検査は `Observer`（`CheckoutEvent` に `address` を含める）の上で、未書き込みピクセルと出力バッファの範囲外書き込みの検査は `render_into` に渡す `ImageMut` への事前塗りつぶしと余白付きバッファで、別クレートとして実装します。
+  プラグインが `PF_NewWorld` で一時確保するスクラッチワールドのガードバンドだけは外出しできないため、`aexlo` では扱わず割り切ります。
+- `debug_state()` は `aexlo inspect` 向けに `global_data` / `sequence_data` や直前の `PF_OutData` を覗くための低レベルスナップショットであり、プロジェクト保存用のシリアライズ状態とは明確に区別します。
 
 ## 5. Host のメソッドに共通する約束
 
@@ -215,7 +302,7 @@ After Effects ではホストが GPU デバイスを選び、プラグインは 
 - **型付きの ID と拡張可能な enum を使う。**
   ID には型を付け（`EffectId`、`LayerId` など）、SDK の enum は `#[non_exhaustive]` としたうえで `Raw(i32)` の逃げ道を持たせます。
 - **呼び出し元のインスタンスへ再入しない。**
-  Host のメソッドにはコールバックを起こした `EffectInstance` を渡さないため、コマンドの実行中にそのインスタンスを触ることはできません。
+  Host のメソッドにはコールバックを起こした `PluginInstance` を渡さないため、コマンドの実行中にそのインスタンスを触ることはできません。
 - **`Send + Sync` を満たす。**
   プラグインが自前で起動したスレッドから SDK スイートを呼ぶことがあるためです。
 - **C API で表現できる形に保つ。**
@@ -259,7 +346,7 @@ Motolii の事例からこの設計について分かること：
    入力画像とレイヤーパラメータがフレームごとに1枚ずつ届く仕組みでは、別時刻のピクセルを求めるプラグインに応えられません。
 3. **`RenderRequest` は現在のレンダリング手順と一致する。**
    Motolii ではすでに、各フレームのレンダリング直前に時刻、サイズ、downsample を設定しています。
-4. **ARGB の画像型と明示的な `convert` が自然に合う。**
+4. **ARGB の画像型と明示的な変換が自然に合う。**
    Motolii は RGBA との変換をすでに自前で行っています。
 5. **時刻の扱いには補助関数が要る。**
    Motolii は NTSC のフレームレート（23.976、29.97、59.94）を手動で判定しています。
@@ -278,3 +365,7 @@ Motolii の事例からこの設計について分かること：
 | プロセス全体の Host（`Host::install`） | 同じプロセスで aexlo を使う独立した2つの利用者が衝突し、テストもそれぞれの Host を使えなくなる |
 | ビルダーではなく setup を遅延させる | 順序の制約が実行時エラーになる。どの呼び出しが setup を引き起こすか覚えておく必要があり、setup のエラーが無関係な呼び出しから表面化し、プラグインの副作用（ライセンスダイアログなど）がレンダリングの途中で起こりうる |
 | `Runtime` オブジェクト | 共有状態（AEGP の登録、persistent data）はプロセスに属するため、オブジェクトに包んでも所有関係を正しく表せない |
+| インスタンス型を `Effect` または `EffectInstance` にする | `Effect` は組み込み先アプリ自身のドメイン型と衝突しやすく、`inspect` や `bench` のようにレンダリングを主目的としないツール視点ともズレる。`PluginInstance` はロード済みプラグインの生きた実体を表し、JUCE（`AudioPluginInstance`）などプラグインホスト領域の語彙とも一致する |
+| ガードなしの2メソッド `prepare(&req)` + `render_into(&req, ...)` | 異なる `RenderRequest` の誤指定、間の状態変更、未描画時の `pre_render_data` 解放漏れが実行時問題になる。`PreparedRender<'_>`（`Cpu` / `Gpu` の enum）ならこれらをコンパイル時と `Drop` で防げる |
+| `strict` モードを `aexlo` 本体に持つ | 割り当てリーク、チェックアウト規約、未書き込みピクセル、出力バッファの範囲外書き込みはいずれも `Observer` と非クリアの `render_into` だけで別クレートに外出しできる。残る `PF_NewWorld` のガードバンドだけのためにランタイム本体へ検査機構を抱え込む割に合わない |
+| `DeviceImage` / `RenderControl` という命名 | `Device` は CUDA の Host/Device 対比の語彙だが、`aexlo` では `Host` がすでに組み込みアプリを指すため衝突する（`GpuImage` に統一）。`RenderControl` は実際には協調的キャンセルと進捗通知しか行わないため大げさであり、`RenderMonitor` の方が実態に即する |
