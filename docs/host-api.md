@@ -157,12 +157,16 @@ pub trait Host: Send + Sync {
 
 ### Loading
 
+`PluginInstance` represents one loaded plugin and has no public constructor or
+factory method. `PluginLoader` is the entry point: it configures the load, and
+`.load()` produces a `PluginInstance`.
+
 ```rust
 // Minimal load with the default Host.
-let mut fx: PluginInstance = PluginInstance::load(path)?;
+let mut fx: PluginInstance = PluginLoader::new(path).load()?;
 
-// Configured load via PluginLoader.
-let mut fx: PluginInstance = PluginInstance::builder(path)
+// Configure before setup starts.
+let mut fx: PluginInstance = PluginLoader::new(path)
     .host(host.clone())        // optional: uses a default Host when omitted
     .id(EffectId(..))          // optional: aexlo assigns one when omitted
     .observer(obs, level)      // optional: observe setup commands too
@@ -171,8 +175,8 @@ let mut fx: PluginInstance = PluginInstance::builder(path)
     .load()?;                  // runs GLOBAL_SETUP, PARAMS_SETUP, SEQUENCE_SETUP
 ```
 
-- For in-process entry points, use `PluginInstance::builder_from_entry(entry)`
-  and `builder_from_entry_raw(addr)`.
+- For in-process entry points, use `PluginLoader::from_entry(entry)` and
+  `PluginLoader::from_entry_raw(addr)`.
 - Nothing runs before `.load()`. Both the `EffectId` and the `Host` must be
   known before setup begins, because a plugin may already query AEGP during
   `SEQUENCE_SETUP`.
@@ -437,6 +441,7 @@ What Motolii shows about this design:
 | A process-wide Host (`Host::install`) | Two independent users of aexlo in one process would collide, and tests could not each use their own Host. |
 | Deferred setup instead of a builder | Turns ordering constraints into runtime errors: callers must remember which calls trigger setup, setup errors surface from unrelated calls, and plugin side effects (such as license dialogs) can happen mid-render. |
 | A `Runtime` object | Shared state (AEGP registrations, persistent data) belongs to the process; wrapping it in an object would not express its ownership. |
+| Factory methods on `PluginInstance` (`PluginInstance::load`, `PluginInstance::builder`) | `PluginInstance` represents one already-loaded plugin, so configuring and loading—the state before an instance exists—belongs on a separate `PluginLoader`. Loading through the instance type would conflate an unloaded configuration with a live instance. |
 | Naming the instance `Effect` or `EffectInstance` | `Effect` collides with the embedding application's own model and frames the type around compositing, whereas tools like `inspect` and `bench` drive a loaded plugin without rendering as their primary goal. `PluginInstance` names a live loaded plugin and matches plugin-host conventions (such as JUCE's `AudioPluginInstance`). |
 | Unguarded two-step `prepare(&req)` + `render_into(&req, ...)` | Lets callers pass a different `RenderRequest`, mutate the instance in between, or leak `pre_render_data` on early exit. `PreparedRender<'_>` (`Cpu` / `Gpu`) prevents all three at compile time and cleans up in `Drop`. |
 | Keeping strict mode inside `aexlo` | Leak tracking, checkout checks, unwritten-pixel detection, and output guard bands all work in an external crate built on `Observer` and non-clearing `render_into`. Only `PF_NewWorld` scratch-world guard bands require internal hooks, which is not worth coupling tooling into the runtime. |
