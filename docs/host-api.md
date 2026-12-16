@@ -157,29 +157,34 @@ pub trait Host: Send + Sync {
 
 ### Loading
 
-`PluginInstance` represents one loaded plugin and has no public constructor or
-factory method. `PluginLoader` is the entry point and the not-yet-loaded
-state: it holds everything that must be decided before an instance exists, and
-its `.load()` performs the transition to a `PluginInstance`.
+`PluginInstance` represents one loaded plugin. `LoadOptions` holds everything
+that must be decided before setup starts, and `PluginInstance::load` /
+`PluginInstance::load_with` run setup before returning the instance.
 
 ```rust
-// Minimal load with the default Host.
-let mut fx: PluginInstance = PluginLoader::new(path).load()?;
+// Minimal load with the default Host and LoadOptions::default().
+let mut fx: PluginInstance = PluginInstance::load(path)?;
 
 // Configured load: decide everything before setup starts.
-let mut fx: PluginInstance = PluginLoader::new(path)
-    .host(host.clone())        // optional: uses a default Host when omitted
-    .id(EffectId(..))          // optional: aexlo assigns one when omitted
-    .observer(obs, level)      // optional: observe setup commands too
-    .keep_loaded(true)         // optional: keep the library mapped on drop
-    .parallel_iterate(true)    // optional: run iterate callbacks in parallel
-    .load()?;                  // runs GLOBAL_SETUP, PARAMS_SETUP, SEQUENCE_SETUP
+let mut fx: PluginInstance = PluginInstance::load_with(
+    path,
+    LoadOptions {
+        host: Some(host.clone()),     // optional: uses a default Host when None
+        id: Some(EffectId(..)),       // optional: aexlo assigns one when None
+        observer: Some((obs, level)), // optional: observe setup commands too
+        keep_loaded: true,            // optional: keep the library mapped on drop
+        parallel_iterate: true,       // optional: run iterate callbacks in parallel
+        ..Default::default()
+    },
+)?; // runs GLOBAL_SETUP, PARAMS_SETUP, SEQUENCE_SETUP
 ```
 
-- For in-process entry points, use `PluginLoader::from_entry(entry)` and
-  `PluginLoader::from_entry_raw(addr)`.
-- Nothing runs before `.load()`. Both the `EffectId` and the `Host` must be
-  known before setup begins, because a plugin may already query AEGP during
+- For in-process entry points, use `PluginInstance::from_entry(entry)` /
+  `PluginInstance::from_entry_with(entry, options)` and
+  `PluginInstance::from_entry_raw(addr)` /
+  `PluginInstance::from_entry_raw_with(addr, options)`.
+- Both the `EffectId` and the `Host` must be decided in `LoadOptions` before
+  setup begins, because a plugin may already query AEGP during
   `SEQUENCE_SETUP`.
 - The Host is passed as `Arc<dyn Host>`: multiple instances share it, and
   each instance keeps it alive while the plugin may call back.
@@ -440,9 +445,9 @@ What Motolii shows about this design:
 | Answering every parameter value through the Host only | Storing values and keyframes and evaluating them with After Effects' semantics is part of the effect contract and is the same for every Host. The Host only needs to override values it evaluates itself. |
 | A batch `values()` method alongside `value()` | Proposed for speed, which neither aexlo nor the Host can measure without a known Host and plugin. Because parameter state now lives in aexlo, the question disappears. |
 | A process-wide Host (`Host::install`) | Two independent users of aexlo in one process would collide, and tests could not each use their own Host. |
-| Deferred setup instead of a builder | Turns ordering constraints into runtime errors: callers must remember which calls trigger setup, setup errors surface from unrelated calls, and plugin side effects (such as license dialogs) can happen mid-render. |
+| Deferred setup instead of upfront load options | Turns ordering constraints into runtime errors: callers must remember which calls trigger setup, setup errors surface from unrelated calls, and plugin side effects (such as license dialogs) can happen mid-render. |
 | A `Runtime` object | Shared state (AEGP registrations, persistent data) belongs to the process; wrapping it in an object would not express its ownership. |
-| Factory methods on `PluginInstance` (`PluginInstance::load`, `PluginInstance::builder`) | `PluginInstance` represents one already-loaded plugin, so configuring and loading — the state before an instance exists — belong on a separate `PluginLoader`, whose `.load()` performs the transition. A minimal API means no redundancy, not fewer types: the loader (the not-yet-loaded state) and the instance (the loaded state) are the smallest set that expresses the two states distinctly. |
+| A separate `PluginLoader` builder type | With upfront configuration represented as a plain `LoadOptions` struct, a separate `PluginLoader` type either holds no state (becoming a bare namespace) or forces splitting shared options (`Host`, `keep_loaded`) from per-instance ones (`EffectId`). Keeping `PluginInstance::load` / `load_with` and a `Clone`able `LoadOptions` keeps the public type set minimal, supports template reuse via `..base.clone()`, and maps directly to the C API. |
 | Naming the instance `Effect` or `EffectInstance` | `Effect` collides with the embedding application's own model and frames the type around compositing, whereas tools like `inspect` and `bench` drive a loaded plugin without rendering as their primary goal. `PluginInstance` names a live loaded plugin and matches plugin-host conventions (such as JUCE's `AudioPluginInstance`). |
 | Unguarded two-step `prepare(&req)` + `render_into(&req, ...)` | Lets callers pass a different `RenderRequest`, mutate the instance in between, or leak `pre_render_data` on early exit. `PreparedRender<'_>` (`Cpu` / `Gpu`) prevents all three at compile time and cleans up in `Drop`. |
 | Keeping strict mode inside `aexlo` | Leak tracking, checkout checks, unwritten-pixel detection, and output guard bands all work in an external crate built on `Observer` and non-clearing `render_into`. Only `PF_NewWorld` scratch-world guard bands require internal hooks, which is not worth coupling tooling into the runtime. |
