@@ -5,13 +5,13 @@ use std::{
 };
 
 use after_effects_sys::{
-	_PF_UtilCallbacks, PF_ANSICallbacksBlock, PF_Cmd, PF_Cmd_ABOUT, PF_ColorCallbacks, PF_Err, PF_InData, PF_LayerDef,
-	PF_OutData, PF_ParamList,
+	_PF_UtilCallbacks, PF_Cmd, PF_Cmd_ABOUT, PF_ColorCallbacks, PF_Err, PF_InData, PF_LayerDef, PF_OutData,
+	PF_ParamList,
 };
 
 use crate::{
 	error::PluginRuntimeError,
-	raw::{StaticTable, sprintf_sys},
+	raw::{StaticTable, ansi},
 };
 
 pub(crate) static UTIL_CALLBACKS: StaticTable<after_effects_sys::_PF_UtilCallbacks> =
@@ -42,28 +42,7 @@ pub(crate) static UTIL_CALLBACKS: StaticTable<after_effects_sys::_PF_UtilCallbac
 		host_dispose_handle: None,
 		get_callback_addr: None,
 		app: None,
-		ansi: PF_ANSICallbacksBlock {
-			atan: None,
-			atan2: None,
-			ceil: None,
-			cos: None,
-			exp: None,
-			fabs: None,
-			floor: None,
-			fmod: None,
-			hypot: None,
-			log: None,
-			log10: None,
-			pow: None,
-			sin: None,
-			sqrt: None,
-			tan: None,
-			sprintf: Some(sprintf_sys),
-			strcpy: None,
-			asin: None,
-			acos: None,
-			unused_longA: [0],
-		},
+		ansi: ansi::CALLBACKS,
 		colorCB: PF_ColorCallbacks {
 			RGBtoHLS: None,
 			HLStoRGB: None,

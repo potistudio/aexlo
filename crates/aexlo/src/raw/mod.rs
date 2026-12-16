@@ -1,6 +1,4 @@
-mod in_data;
-
-pub(crate) use in_data::sprintf_sys;
+pub(crate) mod ansi;
 
 #[repr(transparent)]
 pub(crate) struct StaticTable<T>(T);
