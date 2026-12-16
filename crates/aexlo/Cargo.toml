@@ -19,4 +19,5 @@ categories = [
 
 [dependencies]
 after-effects-sys = "0.4.0"
+bitflags = "2.13.2"
 libloading = "0.9.1"

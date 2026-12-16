@@ -2,7 +2,7 @@ use std::{fmt::Display, path::PathBuf};
 
 use after_effects_sys::PF_Err;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginSetupStage {
 	PiplLoad,
 	GlobalSetup,
