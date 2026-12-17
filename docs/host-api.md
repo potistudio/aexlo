@@ -172,7 +172,6 @@ let mut fx: PluginInstance = PluginInstance::load_with(
         host: Some(host.clone()),     // optional: uses a default Host when None
         id: Some(EffectId(..)),       // optional: aexlo assigns one when None
         observer: Some((obs, level)), // optional: observe setup commands too
-        keep_loaded: true,            // optional: keep the library mapped on drop
         parallel_iterate: true,       // optional: run iterate callbacks in parallel
         ..Default::default()
     },
@@ -196,6 +195,10 @@ let mut fx: PluginInstance = PluginInstance::load_with(
   `GLOBAL_SETDOWN`) runs on `Drop`. For simple single-frame processing without
   writing a custom `Host`, aexlo can provide a small built-in `Host` helper
   (such as `StaticHost`) rather than keeping frame state on `PluginInstance`.
+- Loaded plugin binaries stay mapped for the lifetime of the process rather than
+  being unloaded on `Drop`. After Effects never unloads a plugin while running,
+  and plugins with background threads (such as a Rust `rayon` pool) or static
+  state crash if their binary is unmapped after `GLOBAL_SETDOWN`.
 
 ### Metadata and capabilities
 
@@ -443,8 +446,9 @@ What Motolii shows about this design:
 | A process-wide Host (`Host::install`) | Two independent users of aexlo in one process would collide, and tests could not each use their own Host. |
 | Deferred setup instead of upfront load options | Turns ordering constraints into runtime errors: callers must remember which calls trigger setup, setup errors surface from unrelated calls, and plugin side effects (such as license dialogs) can happen mid-render. |
 | A `Runtime` object | Shared state (AEGP registrations, persistent data) belongs to the process; wrapping it in an object would not express its ownership. |
-| A separate `PluginLoader` builder type | With upfront configuration represented as a plain `LoadOptions` struct, a separate `PluginLoader` type either holds no state (becoming a bare namespace) or forces splitting shared options (`Host`, `keep_loaded`) from per-instance ones (`EffectId`). Keeping `PluginInstance::load` / `load_with` and a `Clone`able `LoadOptions` keeps the public type set minimal, supports template reuse via `..base.clone()`, and maps directly to the C API. |
+| A separate `PluginLoader` builder type | With upfront configuration represented as a plain `LoadOptions` struct, a separate `PluginLoader` type either holds no state (becoming a bare namespace) or forces splitting shared options (`Host`, `parallel_iterate`) from per-instance ones (`EffectId`). Keeping `PluginInstance::load` / `load_with` and a `Clone`able `LoadOptions` keeps the public type set minimal, supports template reuse via `..base.clone()`, and maps directly to the C API. |
 | Naming the instance `Effect` or `EffectInstance` | `Effect` collides with the embedding application's own model and frames the type around compositing, whereas tools like `inspect` and `bench` drive a loaded plugin without rendering as their primary goal. `PluginInstance` names a live loaded plugin and matches plugin-host conventions (such as JUCE's `AudioPluginInstance`). |
 | Unguarded two-step `prepare(&req)` + `render_into(&req, ...)` | Lets callers pass a different `RenderRequest`, mutate the instance in between, or leak `pre_render_data` on early exit. `PreparedRender<'_>` (`Cpu` / `Gpu`) prevents all three at compile time and cleans up in `Drop`. |
 | Keeping strict mode inside `aexlo` | Leak tracking, checkout checks, unwritten-pixel detection, and output guard bands all work in an external crate built on `Observer` and non-clearing `render_into`. Only `PF_NewWorld` scratch-world guard bands require internal hooks, which is not worth coupling tooling into the runtime. |
 | Naming GPU/render types `DeviceImage` and `RenderControl` | "Device" invokes CUDA's Host/Device pair when `Host` already names the embedding-application trait (`GpuImage` avoids the clash). `RenderControl` overstates cooperative cancellation and progress notification (`RenderMonitor` matches what it actually does). |
+| Unloading plugin binaries on `Drop` (or a `keep_loaded` option) | After Effects never unloads a plugin while running, so real-world plugins are not built to survive `dlclose` / `FreeLibrary` (background threads or static state outliving `GLOBAL_SETDOWN` crash the process). Keeping binaries mapped unconditionally matches After Effects and avoids a hazardous default; callers that need to release binaries (such as plugin scanning or hot-reload) can isolate loading in a worker process. |

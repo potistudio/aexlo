@@ -148,7 +148,6 @@ let mut fx: PluginInstance = PluginInstance::load_with(
         host: Some(host.clone()),     // 省略可：None のときはデフォルトの Host を使う
         id: Some(EffectId(..)),       // 省略可：None のときは aexlo が採番する
         observer: Some((obs, level)), // 省略可：setup コマンドから観測する
-        keep_loaded: true,            // 省略可：drop 時にライブラリをアンロードしない
         parallel_iterate: true,       // 省略可：iterate コールバックの並列実行
         ..Default::default()
     },
@@ -166,6 +165,8 @@ let mut fx: PluginInstance = PluginInstance::load_with(
   AEGP の問い合わせに答えない Host では省略できます。
 - 終了処理（`GPU_DEVICE_SETDOWN`、`SEQUENCE_SETDOWN`、arbitrary data 破棄、`GLOBAL_SETDOWN`）は `Drop` が担います。
   Host を自前で実装せずに1枚の画像だけ処理したい簡易用途には、`PluginInstance` に状態を持たせず、組み込みの薄い `Host` 実装（`StaticHost` 等）を別型として提供します。
+- ロードしたプラグインのバイナリは `Drop` でアンロードせず、プロセスの寿命までマップしたまま保持します。
+  After Effects 本家も実行中にプラグインをアンロードせず、バックグラウンドスレッド（Rust の `rayon` プールなど）や静的状態が `GLOBAL_SETDOWN` 以降も残るプラグインはバイナリのアンマップでクラッシュするためです。
 
 ### メタデータと能力
 
@@ -370,8 +371,9 @@ Motolii の事例からこの設計について分かること：
 | プロセス全体の Host（`Host::install`） | 同じプロセスで aexlo を使う独立した2つの利用者が衝突し、テストもそれぞれの Host を使えなくなる |
 | 事前オプションではなく setup を遅延させる | 順序の制約が実行時エラーになる。どの呼び出しが setup を引き起こすか覚えておく必要があり、setup のエラーが無関係な呼び出しから表面化し、プラグインの副作用（ライセンスダイアログなど）がレンダリングの途中で起こりうる |
 | `Runtime` オブジェクト | 共有状態（AEGP の登録、persistent data）はプロセスに属するため、オブジェクトに包んでも所有関係を正しく表せない |
-| 独立した `PluginLoader` ビルダー型を置く | 事前設定をプレーンな `LoadOptions` 構造体で表す場合、別型としての `PluginLoader` は状態を持たない単なる名前空間になるか、共通設定（`Host`, `keep_loaded`）とインスタンス個別設定（`EffectId`）の2分割を強いることになる。`PluginInstance::load` / `load_with` と `Clone` 可能な `LoadOptions` の組み合わせなら、公開型を最小に保ちつつ `..base.clone()` で共通設定を再利用でき、C API へも 1:1 で写像できる |
+| 独立した `PluginLoader` ビルダー型を置く | 事前設定をプレーンな `LoadOptions` 構造体で表す場合、別型としての `PluginLoader` は状態を持たない単なる名前空間になるか、共通設定（`Host`, `parallel_iterate`）とインスタンス個別設定（`EffectId`）の2分割を強いることになる。`PluginInstance::load` / `load_with` と `Clone` 可能な `LoadOptions` の組み合わせなら、公開型を最小に保ちつつ `..base.clone()` で共通設定を再利用でき、C API へも 1:1 で写像できる |
 | インスタンス型を `Effect` または `EffectInstance` にする | `Effect` は組み込み先アプリ自身のドメイン型と衝突しやすく、`inspect` や `bench` のようにレンダリングを主目的としないツール視点ともズレる。`PluginInstance` はロード済みプラグインの生きた実体を表し、JUCE（`AudioPluginInstance`）などプラグインホスト領域の語彙とも一致する |
 | ガードなしの2メソッド `prepare(&req)` + `render_into(&req, ...)` | 異なる `RenderRequest` の誤指定、間の状態変更、未描画時の `pre_render_data` 解放漏れが実行時問題になる。`PreparedRender<'_>`（`Cpu` / `Gpu` の enum）ならこれらをコンパイル時と `Drop` で防げる |
 | `strict` モードを `aexlo` 本体に持つ | 割り当てリーク、チェックアウト規約、未書き込みピクセル、出力バッファの範囲外書き込みはいずれも `Observer` と非クリアの `render_into` だけで別クレートに外出しできる。残る `PF_NewWorld` のガードバンドだけのためにランタイム本体へ検査機構を抱え込む割に合わない |
 | `DeviceImage` / `RenderControl` という命名 | `Device` は CUDA の Host/Device 対比の語彙だが、`aexlo` では `Host` がすでに組み込みアプリを指すため衝突する（`GpuImage` に統一）。`RenderControl` は実際には協調的キャンセルと進捗通知しか行わないため大げさであり、`RenderMonitor` の方が実態に即する |
+| `Drop` 時にプラグインのバイナリをアンロードする（または `keep_loaded` オプションを置く） | After Effects は実行中にプラグインをアンロードしないため、実在のプラグインは `dlclose` / `FreeLibrary` に耐える設計になっていない（`GLOBAL_SETDOWN` 以降も残るスレッドや静的状態でプロセスがクラッシュする）。無条件に保持し続ける方が After Effects の契約に一致し危険なデフォルトを避けられる。スキャンやホットリロードで解放が必要な場合はワーカープロセス分離で対応する |

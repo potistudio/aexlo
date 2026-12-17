@@ -113,9 +113,6 @@ pub struct PluginInstance {
 	/// The path to the plugin file.
 	pub(crate) path: Option<PathBuf>,
 
-	/// The loaded library handle.
-	pub(crate) _library: Option<libloading::Library>,
-
 	/// The entry point function of the plugin.
 	pub(crate) entry_point: PluginEntryPoint,
 
@@ -131,27 +128,17 @@ pub struct PluginInstance {
 
 	/// Whether `PF_Cmd_GLOBAL_SETUP` completed and requires `PF_Cmd_GLOBAL_SETDOWN` on drop.
 	global_setup_complete: bool,
-
-	/// Keeps the dynamic library mapped on drop instead of unloading it.
-	keep_loaded: bool,
 }
 
 impl PluginInstance {
-	pub(crate) fn new(
-		path: Option<PathBuf>,
-		library: Option<libloading::Library>,
-		entry_point: PluginEntryPoint,
-		keep_loaded: bool,
-	) -> Self {
+	pub(crate) fn new(path: Option<PathBuf>, entry_point: PluginEntryPoint) -> Self {
 		Self {
 			path,
-			_library: library,
 			entry_point,
 			info: PluginInfo::default(),
 			global_data: null_mut(),
 			params: ParamStore::default(),
 			global_setup_complete: false,
-			keep_loaded,
 		}
 	}
 
@@ -499,11 +486,6 @@ impl Drop for PluginInstance {
 			let _ = self.call_command(PF_Cmd_GLOBAL_SETDOWN as PF_Cmd);
 			self.global_data = null_mut();
 		}
-		if self.keep_loaded
-			&& let Some(library) = self._library.take()
-		{
-			std::mem::forget(library);
-		}
 	}
 }
 
@@ -709,11 +691,10 @@ mod tests {
 	fn from_entry_with_options_runs_setup_and_setdown() {
 		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
 
-		let options = LoadOptions { keep_loaded: true };
+		let options = LoadOptions::default();
 		let instance = unsafe { PluginInstance::from_entry_with(fake_plugin, options) }
 			.expect("global setup with options should succeed");
 		assert!(instance.path().is_none());
-		assert!(instance.keep_loaded);
 		drop(instance);
 
 		CALLS.with(|calls| {
