@@ -99,21 +99,26 @@ type PluginEntryPoint = unsafe extern "C" fn(
 
 /// What the interaction callbacks need while one command runs.
 ///
-/// A new context is made for every command and lives on [`PluginInstance::call_command`]'s
+/// A new context is made for every command and lives on [`InstanceCore::call_command_at`]'s
 /// stack, so `effect_ref` is only ever valid for that one call into the plugin.
 pub(crate) struct CommandContext {
 	/// The command being run, which decides what callbacks are valid.
 	pub(crate) cmd: PF_Cmd,
 	/// The instance running the command.
-	pub(crate) instance: *mut PluginInstance,
+	pub(crate) instance: *mut InstanceCore,
 	/// Parameters the plugin added during `PF_Cmd_PARAMS_SETUP`, copied while
 	/// their strings are still alive.
 	pub(crate) added_params: Vec<CapturedParam>,
 }
 
-/// Represents a loaded plugin instance.
+/// Internal state of a plugin instance without teardown on drop.
+///
+/// Used during loading before `PF_Cmd_GLOBAL_SETUP` succeeds so a failed setup
+/// never triggers `PF_Cmd_GLOBAL_SETDOWN`. Once wrapped in [`PluginInstance`],
+/// `GLOBAL_SETUP` is guaranteed to have succeeded and `Drop` tears it down
+/// unconditionally.
 #[derive(Debug)]
-pub struct PluginInstance {
+pub(crate) struct InstanceCore {
 	/// The path to the plugin file.
 	path: Option<PathBuf>,
 
@@ -129,12 +134,9 @@ pub struct PluginInstance {
 	/// Parameters declared during `PF_Cmd_PARAMS_SETUP` and their current
 	/// values and tracks. Index 0 is the implicit input layer.
 	params: ParamStore,
-
-	/// Whether `PF_Cmd_GLOBAL_SETUP` completed and requires `PF_Cmd_GLOBAL_SETDOWN` on drop.
-	global_setup_complete: bool,
 }
 
-impl PluginInstance {
+impl InstanceCore {
 	fn new(path: Option<PathBuf>, entry_point: PluginEntryPoint) -> Self {
 		Self {
 			path,
@@ -142,7 +144,6 @@ impl PluginInstance {
 			info: PluginInfo::default(),
 			global_data: null_mut(),
 			params: ParamStore::default(),
-			global_setup_complete: false,
 		}
 	}
 
@@ -240,7 +241,6 @@ impl PluginInstance {
 			out_data.out_flags2 as u32,
 		);
 		self.global_data = out_data.global_data;
-		self.global_setup_complete = true;
 
 		Ok(())
 	}
@@ -255,15 +255,27 @@ impl PluginInstance {
 		Ok(())
 	}
 
+	pub(crate) fn param_store(&self) -> &ParamStore {
+		&self.params
+	}
+}
+
+/// Represents a loaded plugin instance.
+#[derive(Debug)]
+pub struct PluginInstance {
+	core: InstanceCore,
+}
+
+impl PluginInstance {
 	/// Returns the path to the plugin file, if it was loaded from a file.
 	pub fn path(&self) -> Option<&Path> {
-		self.path.as_deref()
+		self.core.path.as_deref()
 	}
 
 	/// Returns the static metadata and capabilities declared during setup.
 	#[must_use]
 	pub fn info(&self) -> &PluginInfo {
-		&self.info
+		&self.core.info
 	}
 
 	/// The parameter definitions the plugin declared during `PF_Cmd_PARAMS_SETUP`.
@@ -272,13 +284,13 @@ impl PluginInstance {
 	/// plugin receives.
 	#[must_use]
 	pub fn param_defs(&self) -> &[ParamDef] {
-		self.params.defs()
+		self.core.params.defs()
 	}
 
 	/// The definition at `index`, or `None` past the last parameter.
 	#[must_use]
 	pub fn param_def(&self, index: usize) -> Option<&ParamDef> {
-		self.params.def(index)
+		self.core.params.def(index)
 	}
 
 	/// Indices of the parameters whose declared name is `name`, compared
@@ -288,7 +300,8 @@ impl PluginInstance {
 	#[must_use]
 	pub fn param_indices(&self, name: &str) -> Vec<usize> {
 		let name = name.trim();
-		self.params
+		self.core
+			.params
 			.defs()
 			.iter()
 			.enumerate()
@@ -308,14 +321,15 @@ impl PluginInstance {
 	/// for index 0, and [`PluginRuntimeError::ParamTypeMismatch`] when `value`
 	/// is not of the parameter's [`kind`](ParamDef::kind).
 	pub fn set_param(&mut self, index: usize, value: ParamValue) -> Result<(), PluginRuntimeError> {
-		let def = self
-			.params
-			.def(index)
-			.filter(|_| index != 0)
-			.ok_or(PluginRuntimeError::ParamIndexOutOfBounds {
-				index,
-				count: self.params.len(),
-			})?;
+		let def =
+			self.core
+				.params
+				.def(index)
+				.filter(|_| index != 0)
+				.ok_or(PluginRuntimeError::ParamIndexOutOfBounds {
+					index,
+					count: self.core.params.len(),
+				})?;
 		if def.kind() != value.kind() {
 			return Err(PluginRuntimeError::ParamTypeMismatch {
 				index,
@@ -323,7 +337,7 @@ impl PluginInstance {
 				actual: value.kind(),
 			});
 		}
-		self.params.set_value(index, value);
+		self.core.params.set_value(index, value);
 		Ok(())
 	}
 
@@ -337,14 +351,15 @@ impl PluginInstance {
 	/// As [`Self::set_param`], for the parameter and for every value in the
 	/// track.
 	pub fn set_param_track(&mut self, index: usize, track: Track<ParamValue>) -> Result<(), PluginRuntimeError> {
-		let def = self
-			.params
-			.def(index)
-			.filter(|_| index != 0)
-			.ok_or(PluginRuntimeError::ParamIndexOutOfBounds {
-				index,
-				count: self.params.len(),
-			})?;
+		let def =
+			self.core
+				.params
+				.def(index)
+				.filter(|_| index != 0)
+				.ok_or(PluginRuntimeError::ParamIndexOutOfBounds {
+					index,
+					count: self.core.params.len(),
+				})?;
 		let expected = def.kind();
 		let check = |value: &ParamValue| {
 			if value.kind() != expected {
@@ -363,24 +378,20 @@ impl PluginInstance {
 		for key in track.keys() {
 			check(&key.value)?;
 		}
-		self.params.set_track(index, track);
+		self.core.params.set_track(index, track);
 		Ok(())
 	}
 
 	/// The value at `time`: a track evaluated there, else the constant value.
 	#[must_use]
 	pub fn param_at(&self, index: usize, time: impl Into<TimePoint>) -> Option<ParamValue> {
-		self.params.value_at(index, time.into())
+		self.core.params.value_at(index, time.into())
 	}
 
 	/// The track keyframing the parameter at `index`, or `None` for a constant.
 	#[must_use]
 	pub fn param_track(&self, index: usize) -> Option<&Track<ParamValue>> {
-		self.params.track(index)
-	}
-
-	pub(crate) fn param_store(&self) -> &ParamStore {
-		&self.params
+		self.core.params.track(index)
 	}
 
 	/// Tell the plugin that the user changed the parameter at `index`
@@ -395,17 +406,19 @@ impl PluginInstance {
 	/// parameter, and [`PluginRuntimeError::Failed`] if the plugin rejects either
 	/// command.
 	pub fn user_changed_param(&mut self, index: usize, time: Time) -> Result<(), PluginRuntimeError> {
-		self.params
+		self.core
+			.params
 			.def(index)
 			.filter(|_| index != 0)
 			.ok_or(PluginRuntimeError::ParamIndexOutOfBounds {
 				index,
-				count: self.params.len(),
+				count: self.core.params.len(),
 			})?;
 		let mut extra = PF_UserChangedParamExtra {
 			param_index: index as PF_ParamIndex,
 		};
 		let (out_data, params) = self
+			.core
 			.call_command_at(
 				PF_Cmd_USER_CHANGED_PARAM as PF_Cmd,
 				Some(time),
@@ -416,7 +429,11 @@ impl PluginInstance {
 			self.commit_plugin_writes(params, time);
 		}
 		let wants_ui = out_data.out_flags & (after_effects_sys::PF_OutFlag_SEND_UPDATE_PARAMS_UI as PF_OutFlags) != 0
-			|| self.info.out_flags().contains(crate::OutFlags::SEND_UPDATE_PARAMS_UI);
+			|| self
+				.core
+				.info
+				.out_flags()
+				.contains(crate::OutFlags::SEND_UPDATE_PARAMS_UI);
 		if wants_ui {
 			self.update_params_ui(time)?;
 		}
@@ -429,7 +446,8 @@ impl PluginInstance {
 	/// # Errors
 	/// [`PluginRuntimeError::Failed`] if the plugin rejects the command.
 	pub fn update_params_ui(&mut self, time: Time) -> Result<(), PluginRuntimeError> {
-		self.call_command_at(PF_Cmd_UPDATE_PARAMS_UI as PF_Cmd, Some(time), null_mut())
+		self.core
+			.call_command_at(PF_Cmd_UPDATE_PARAMS_UI as PF_Cmd, Some(time), null_mut())
 			.map(|_| ())
 			.map_err(|_| PluginRuntimeError::Failed)
 	}
@@ -442,6 +460,7 @@ impl PluginInstance {
 	/// no readable message.
 	pub fn open_options_dialog(&mut self, time: Time) -> Result<String, PluginRuntimeError> {
 		let (out_data, _) = self
+			.core
 			.call_command_at(PF_Cmd_DO_DIALOG as PF_Cmd, Some(time), null_mut())
 			.map_err(|_| PluginRuntimeError::Failed)?;
 		message_of(&out_data)
@@ -452,11 +471,11 @@ impl PluginInstance {
 	fn commit_plugin_writes(&mut self, params: ParamBlock, time: Time) {
 		let at = TimePoint::from(time);
 		for (index, raw) in params.defs().iter().enumerate().skip(1) {
-			let Some(value) = self.params.value_from_raw(index, raw) else {
+			let Some(value) = self.core.params.value_from_raw(index, raw) else {
 				continue;
 			};
-			if self.params.value_at(index, at) != Some(value.clone()) {
-				self.params.set_value(index, value);
+			if self.core.params.value_at(index, at) != Some(value.clone()) {
+				self.core.params.set_value(index, value);
 			}
 		}
 	}
@@ -467,6 +486,7 @@ impl PluginInstance {
 	/// Returns a `PluginRuntimeError` if the plugin fails to respond correctly.
 	pub fn about(&mut self) -> Result<String, PluginRuntimeError> {
 		let out_data = self
+			.core
 			.call_command(PF_Cmd_ABOUT as PF_Cmd)
 			.map_err(|_| PluginRuntimeError::Failed)?;
 
@@ -485,11 +505,8 @@ fn message_of(out_data: &PF_OutData) -> Result<String, PluginRuntimeError> {
 
 impl Drop for PluginInstance {
 	fn drop(&mut self) {
-		if self.global_setup_complete {
-			self.global_setup_complete = false;
-			let _ = self.call_command(PF_Cmd_GLOBAL_SETDOWN as PF_Cmd);
-			self.global_data = null_mut();
-		}
+		let _ = self.core.call_command(PF_Cmd_GLOBAL_SETDOWN as PF_Cmd);
+		self.core.global_data = null_mut();
 	}
 }
 

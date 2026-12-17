@@ -4,7 +4,7 @@ use std::{
 	sync::{Mutex, OnceLock},
 };
 
-use super::{PluginEntryPoint, PluginInstance};
+use super::{InstanceCore, PluginEntryPoint, PluginInstance};
 use crate::error::PluginLoadError;
 
 /// A loaded plugin binary kept mapped for the lifetime of the process.
@@ -51,6 +51,18 @@ fn load_entry_point(path: &Path) -> Result<PluginEntryPoint, PluginLoadError> {
 	Ok(loaded.entry_point)
 }
 
+fn setup(path: Option<PathBuf>, entry_point: PluginEntryPoint) -> Result<PluginInstance, PluginLoadError> {
+	let mut core = InstanceCore::new(path, entry_point);
+	core.global_setup()?;
+
+	// `GLOBAL_SETUP` succeeded, so `PluginInstance::drop` owns `GLOBAL_SETDOWN`
+	// from here on even if a later setup command fails.
+	let mut instance = PluginInstance { core };
+	instance.core.params_setup()?;
+
+	Ok(instance)
+}
+
 /// Options controlling how a plugin is loaded and initialized.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoadOptions {}
@@ -85,12 +97,7 @@ impl PluginInstance {
 		}
 
 		let entry_point = load_entry_point(path)?;
-
-		let mut instance = Self::new(Some(path.to_path_buf()), entry_point);
-		instance.global_setup()?;
-		instance.params_setup()?;
-
-		Ok(instance)
+		setup(Some(path.to_path_buf()), entry_point)
 	}
 
 	#[cfg(test)]
@@ -104,11 +111,7 @@ impl PluginInstance {
 		entry: PluginEntryPoint,
 		_options: LoadOptions,
 	) -> Result<Self, PluginLoadError> {
-		let mut instance = Self::new(None, entry);
-		instance.global_setup()?;
-		instance.params_setup()?;
-
-		Ok(instance)
+		setup(None, entry)
 	}
 }
 
@@ -132,10 +135,10 @@ mod tests {
 		}
 
 		let first = PluginInstance::load(&path).expect("first load should succeed");
-		let first_entry = first.entry_point as usize;
+		let first_entry = first.core.entry_point as usize;
 		drop(first);
 
 		let second = PluginInstance::load(&path).expect("second load should succeed");
-		assert_eq!(second.entry_point as usize, first_entry);
+		assert_eq!(second.core.entry_point as usize, first_entry);
 	}
 }
