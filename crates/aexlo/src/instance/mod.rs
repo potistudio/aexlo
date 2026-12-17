@@ -1,8 +1,12 @@
+mod load;
+
 use std::{
 	ffi::CStr,
 	path::{Path, PathBuf},
 	ptr::null_mut,
 };
+
+pub use load::LoadOptions;
 
 use after_effects_sys::{
 	_PF_UtilCallbacks, A_AppID, A_long, A_short, PF_Cmd, PF_Cmd_ABOUT, PF_Cmd_DO_DIALOG, PF_Cmd_GLOBAL_SETDOWN,
@@ -84,7 +88,7 @@ pub(crate) static UTIL_CALLBACKS: StaticTable<after_effects_sys::_PF_UtilCallbac
 		reserved: [0],
 	});
 
-pub(crate) type PluginEntryPoint = unsafe extern "C" fn(
+type PluginEntryPoint = unsafe extern "C" fn(
 	cmd: PF_Cmd,
 	in_data: *mut PF_InData,
 	out_data: *mut PF_OutData,
@@ -111,10 +115,10 @@ pub(crate) struct CommandContext {
 #[derive(Debug)]
 pub struct PluginInstance {
 	/// The path to the plugin file.
-	pub(crate) path: Option<PathBuf>,
+	path: Option<PathBuf>,
 
 	/// The entry point function of the plugin.
-	pub(crate) entry_point: PluginEntryPoint,
+	entry_point: PluginEntryPoint,
 
 	/// Static metadata and capabilities declared during `PF_Cmd_GLOBAL_SETUP`.
 	info: PluginInfo,
@@ -131,7 +135,7 @@ pub struct PluginInstance {
 }
 
 impl PluginInstance {
-	pub(crate) fn new(path: Option<PathBuf>, entry_point: PluginEntryPoint) -> Self {
+	fn new(path: Option<PathBuf>, entry_point: PluginEntryPoint) -> Self {
 		Self {
 			path,
 			entry_point,
@@ -222,7 +226,7 @@ impl PluginInstance {
 	}
 
 	/// Runs `PF_Cmd_GLOBAL_SETUP` and records the version, flags, and `global_data` declared by the plugin.
-	pub(crate) fn global_setup(&mut self) -> Result<(), PluginLoadError> {
+	fn global_setup(&mut self) -> Result<(), PluginLoadError> {
 		let out_data =
 			self.call_command(PF_Cmd_GLOBAL_SETUP as PF_Cmd)
 				.map_err(|code| PluginLoadError::SetupFailed {
@@ -242,7 +246,7 @@ impl PluginInstance {
 	}
 
 	/// Runs `PF_Cmd_PARAMS_SETUP` and keeps the definitions the plugin added.
-	pub(crate) fn params_setup(&mut self) -> Result<(), PluginLoadError> {
+	fn params_setup(&mut self) -> Result<(), PluginLoadError> {
 		self.call_command(PF_Cmd_PARAMS_SETUP as PF_Cmd)
 			.map_err(|code| PluginLoadError::SetupFailed {
 				stage: PluginSetupStage::ParamsSetup,

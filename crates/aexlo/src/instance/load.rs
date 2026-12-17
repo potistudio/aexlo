@@ -4,10 +4,8 @@ use std::{
 	sync::{Mutex, OnceLock},
 };
 
-use crate::{
-	error::PluginLoadError,
-	instance::{PluginEntryPoint, PluginInstance},
-};
+use super::{PluginEntryPoint, PluginInstance};
+use crate::error::PluginLoadError;
 
 /// A loaded plugin binary kept mapped for the lifetime of the process.
 ///
@@ -96,13 +94,13 @@ impl PluginInstance {
 	}
 
 	#[cfg(test)]
-	pub(crate) unsafe fn from_entry(entry: PluginEntryPoint) -> Result<Self, PluginLoadError> {
+	pub(super) unsafe fn from_entry(entry: PluginEntryPoint) -> Result<Self, PluginLoadError> {
 		// SAFETY: caller upholds `from_entry_with`'s contract.
 		unsafe { Self::from_entry_with(entry, LoadOptions::default()) }
 	}
 
 	#[cfg(test)]
-	pub(crate) unsafe fn from_entry_with(
+	pub(super) unsafe fn from_entry_with(
 		entry: PluginEntryPoint,
 		_options: LoadOptions,
 	) -> Result<Self, PluginLoadError> {
