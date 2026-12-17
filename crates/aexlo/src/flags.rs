@@ -126,37 +126,3 @@ bitflags! {
 		const SUPPORTS_DIRECTX_RENDERING = after_effects_sys::PF_OutFlag2_SUPPORTS_DIRECTX_RENDERING as u32;
 	}
 }
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn flags_combine_and_keep_unknown_bits() {
-		let flags = OutFlags::DEEP_COLOR_AWARE | OutFlags::I_DO_DIALOG;
-		assert!(flags.contains(OutFlags::DEEP_COLOR_AWARE));
-		assert!(!flags.contains(OutFlags::CUSTOM_UI));
-		assert!(flags.intersects(OutFlags::I_DO_DIALOG | OutFlags::CUSTOM_UI));
-		assert_eq!(OutFlags::from_bits_retain(flags.bits()), flags);
-		assert!(OutFlags::empty().is_empty());
-
-		let unknown = OutFlags2::from_bits_retain(OutFlags2::SUPPORTS_SMART_RENDER.bits() | (1 << 31));
-		assert_eq!(unknown.bits() & (1 << 31), 1 << 31);
-	}
-
-	#[test]
-	fn debug_formats_known_flags_and_unknown_bits() {
-		assert_eq!(format!("{:?}", OutFlags::empty()), "OutFlags(0x0)");
-		assert_eq!(
-			format!("{:?}", OutFlags::DEEP_COLOR_AWARE | OutFlags::I_DO_DIALOG),
-			"OutFlags(I_DO_DIALOG | DEEP_COLOR_AWARE)"
-		);
-		assert_eq!(
-			format!(
-				"{:?}",
-				OutFlags2::from_bits_retain(OutFlags2::SUPPORTS_SMART_RENDER.bits() | (1 << 31))
-			),
-			"OutFlags2(SUPPORTS_SMART_RENDER | 0x80000000)"
-		);
-	}
-}

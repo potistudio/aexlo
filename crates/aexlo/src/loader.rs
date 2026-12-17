@@ -41,6 +41,7 @@ impl PluginInstance {
 			path: path.to_path_buf(),
 			error: error.to_string(),
 		})?;
+
 		// SAFETY: `EffectMain` follows the fixed After Effects `PluginEntryPoint` C ABI.
 		let entry_point_symbol: libloading::Symbol<PluginEntryPoint> =
 			unsafe { lib.get(c"EffectMain") }.map_err(|_| PluginLoadError::EntryPointNotFound {
@@ -55,59 +56,20 @@ impl PluginInstance {
 		Ok(instance)
 	}
 
-	/// Loads an in-process plugin entry point with default [`LoadOptions`] and runs `PF_Cmd_GLOBAL_SETUP`.
-	///
-	/// # Errors
-	/// Returns a [`PluginLoadError`] if a setup command fails.
-	///
-	/// # Safety
-	/// `entry` must be a valid After Effects effect entry point ABI-compatible with
-	/// [`PluginEntryPoint`] and remain callable for the lifetime of the loaded instance.
-	pub unsafe fn from_entry(entry: PluginEntryPoint) -> Result<Self, PluginLoadError> {
+	#[cfg(test)]
+	pub(crate) unsafe fn from_entry(entry: PluginEntryPoint) -> Result<Self, PluginLoadError> {
 		// SAFETY: caller upholds `from_entry_with`'s contract.
 		unsafe { Self::from_entry_with(entry, LoadOptions::default()) }
 	}
 
-	/// Loads an in-process plugin entry point with `options` and runs `PF_Cmd_GLOBAL_SETUP`.
-	///
-	/// # Errors
-	/// Returns a [`PluginLoadError`] if a setup command fails.
-	///
-	/// # Safety
-	/// `entry` must be a valid After Effects effect entry point ABI-compatible with
-	/// [`PluginEntryPoint`] and remain callable for the lifetime of the loaded instance.
-	pub unsafe fn from_entry_with(entry: PluginEntryPoint, options: LoadOptions) -> Result<Self, PluginLoadError> {
+	#[cfg(test)]
+	pub(crate) unsafe fn from_entry_with(
+		entry: PluginEntryPoint,
+		options: LoadOptions,
+	) -> Result<Self, PluginLoadError> {
 		let mut instance = Self::new(None, None, entry, options.keep_loaded);
 		instance.global_setup()?;
 
 		Ok(instance)
-	}
-
-	/// Loads an in-process plugin entry point given by raw function address with default [`LoadOptions`].
-	///
-	/// # Errors
-	/// Returns a [`PluginLoadError`] if a setup command fails.
-	///
-	/// # Safety
-	/// `addr` must be a valid, non-null address of a function ABI-compatible with
-	/// [`PluginEntryPoint`] that remains callable for the lifetime of the loaded instance.
-	pub unsafe fn from_entry_raw(addr: usize) -> Result<Self, PluginLoadError> {
-		// SAFETY: caller upholds `from_entry_raw_with`'s contract.
-		unsafe { Self::from_entry_raw_with(addr, LoadOptions::default()) }
-	}
-
-	/// Loads an in-process plugin entry point given by raw function address with `options`.
-	///
-	/// # Errors
-	/// Returns a [`PluginLoadError`] if a setup command fails.
-	///
-	/// # Safety
-	/// `addr` must be a valid, non-null address of a function ABI-compatible with
-	/// [`PluginEntryPoint`] that remains callable for the lifetime of the loaded instance.
-	pub unsafe fn from_entry_raw_with(addr: usize, options: LoadOptions) -> Result<Self, PluginLoadError> {
-		// SAFETY: the caller guarantees `addr` is a valid `PluginEntryPoint` function address.
-		let entry: PluginEntryPoint = unsafe { std::mem::transmute(addr) };
-		// SAFETY: caller upholds `from_entry_with`'s contract.
-		unsafe { Self::from_entry_with(entry, options) }
 	}
 }

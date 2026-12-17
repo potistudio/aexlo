@@ -8,5 +8,5 @@ mod raw;
 pub use error::{PluginLoadError, PluginRuntimeError, PluginSetupStage};
 pub use flags::{OutFlags, OutFlags2};
 pub use info::{PluginInfo, PluginVersion, Stage};
-pub use instance::{PluginEntryPoint, PluginInstance};
+pub use instance::PluginInstance;
 pub use loader::LoadOptions;

@@ -80,8 +80,7 @@ pub(crate) static UTIL_CALLBACKS: StaticTable<after_effects_sys::_PF_UtilCallbac
 		reserved: [0],
 	});
 
-/// The C entry point signature exported by After Effects effect plugins (`EffectMain`).
-pub type PluginEntryPoint = unsafe extern "C" fn(
+pub(crate) type PluginEntryPoint = unsafe extern "C" fn(
 	cmd: PF_Cmd,
 	in_data: *mut PF_InData,
 	out_data: *mut PF_OutData,
@@ -344,61 +343,74 @@ mod tests {
 	}
 
 	#[test]
-	fn from_entry_raw_loads_and_sets_up_plugin() {
+	fn global_setup_populates_host_in_data() {
 		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
 
-		let mut instance = unsafe { PluginInstance::from_entry_raw(fake_plugin as *const () as usize) }
-			.expect("global setup via raw entry address should succeed");
+		let _instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("global setup should succeed");
 
-		assert_eq!(instance.about().expect("about should succeed"), "Fake Plugin");
+		CALLS.with(|calls| {
+			assert!(
+				calls.borrow().in_data_ok,
+				"in_data was not populated as expected during GLOBAL_SETUP"
+			);
+		});
 	}
 
 	#[test]
-	fn global_setup_populates_info_persists_global_data_and_runs_setdown() {
+	fn global_setup_records_version_and_flags() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("global setup should succeed");
+		let info = instance.info();
+
+		assert_eq!(
+			info.version(),
+			PluginVersion {
+				major: 2,
+				minor: 3,
+				bugfix: 4,
+				stage: Stage::Release,
+				build: 7,
+			}
+		);
+		assert_eq!(info.out_flags(), OutFlags::DEEP_COLOR_AWARE | OutFlags::I_DO_DIALOG);
+		assert_eq!(
+			info.out_flags2(),
+			OutFlags2::SUPPORTS_SMART_RENDER | OutFlags2::FLOAT_COLOR_AWARE
+		);
+		assert!(info.supports_smart_render());
+		assert!(info.has_options_button());
+		assert!(!info.supports_gpu());
+		assert!(!info.has_custom_ui());
+	}
+
+	#[test]
+	fn later_commands_do_not_clobber_global_setup_info() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("global setup should succeed");
+		let about = instance.about().expect("about should succeed");
+		assert_eq!(about, "Fake Plugin");
+
+		assert_eq!(
+			instance.info().out_flags(),
+			OutFlags::DEEP_COLOR_AWARE | OutFlags::I_DO_DIALOG
+		);
+		assert!(!instance.info().has_custom_ui());
+		assert!(!instance.info().supports_gpu());
+	}
+
+	#[test]
+	fn global_data_persists_across_commands_and_setdown() {
 		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
 
 		{
 			let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("global setup should succeed");
-
-			let info = instance.info();
-			assert_eq!(
-				info.version(),
-				PluginVersion {
-					major: 2,
-					minor: 3,
-					bugfix: 4,
-					stage: Stage::Release,
-					build: 7,
-				}
-			);
-			assert_eq!(info.out_flags(), OutFlags::DEEP_COLOR_AWARE | OutFlags::I_DO_DIALOG);
-			assert_eq!(
-				info.out_flags2(),
-				OutFlags2::SUPPORTS_SMART_RENDER | OutFlags2::FLOAT_COLOR_AWARE
-			);
-			assert!(info.supports_smart_render());
-			assert!(info.has_options_button());
-			assert!(!info.supports_gpu());
-			assert!(!info.has_custom_ui());
-
-			let about = instance.about().expect("about should succeed");
-			assert_eq!(about, "Fake Plugin");
-
-			// Capabilities remain what GLOBAL_SETUP declared.
-			assert_eq!(
-				instance.info().out_flags(),
-				OutFlags::DEEP_COLOR_AWARE | OutFlags::I_DO_DIALOG
-			);
-			assert!(!instance.info().has_custom_ui());
-			assert!(!instance.info().supports_gpu());
+			instance.about().expect("about should succeed");
 		}
 
 		CALLS.with(|calls| {
 			let calls = calls.borrow();
-			assert!(
-				calls.in_data_ok,
-				"in_data was not populated as expected during GLOBAL_SETUP"
-			);
 			assert_eq!(
 				calls.commands,
 				vec![

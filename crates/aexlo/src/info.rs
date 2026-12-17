@@ -199,4 +199,12 @@ mod tests {
 		assert!(!empty.supports_smart_render());
 		assert!(!empty.supports_gpu());
 	}
+
+	#[test]
+	fn from_global_setup_retains_unknown_flag_bits() {
+		let unknown_bit = 1 << 31;
+		let info = PluginInfo::from_global_setup(0, 0, OutFlags2::SUPPORTS_SMART_RENDER.bits() | unknown_bit);
+		assert!(info.supports_smart_render());
+		assert_eq!(info.out_flags2().bits() & unknown_bit, unknown_bit);
+	}
 }
