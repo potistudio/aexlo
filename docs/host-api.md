@@ -179,10 +179,6 @@ let mut fx: PluginInstance = PluginInstance::load_with(
 )?; // runs GLOBAL_SETUP, PARAMS_SETUP, SEQUENCE_SETUP
 ```
 
-- For in-process entry points, use `PluginInstance::from_entry(entry)` /
-  `PluginInstance::from_entry_with(entry, options)` and
-  `PluginInstance::from_entry_raw(addr)` /
-  `PluginInstance::from_entry_raw_with(addr, options)`.
 - Both the `EffectId` and the `Host` must be decided in `LoadOptions` before
   setup begins, because a plugin may already query AEGP during
   `SEQUENCE_SETUP`.

@@ -155,7 +155,6 @@ let mut fx: PluginInstance = PluginInstance::load_with(
 )?; // ここで GLOBAL_SETUP、PARAMS_SETUP、SEQUENCE_SETUP を実行する
 ```
 
-- インプロセスのエントリーポイント向けには `PluginInstance::from_entry(entry)` / `PluginInstance::from_entry_with(entry, options)` および `PluginInstance::from_entry_raw(addr)` / `PluginInstance::from_entry_raw_with(addr, options)` を用意します。
 - プラグインは `SEQUENCE_SETUP` の時点で AEGP に問い合わせることがあるため、`EffectId` と `Host` はセットアップ開始前に `LoadOptions` で決まっている必要があります。
 - Host は `Arc<dyn Host>` として渡します。
   複数のインスタンスで共有でき、プラグインが呼び返す可能性がある間は各インスタンスが Host を生かし続けます。
