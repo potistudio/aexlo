@@ -1,4 +1,5 @@
 pub(crate) mod ansi;
+pub(crate) mod interact;
 
 #[repr(transparent)]
 pub(crate) struct StaticTable<T>(T);
@@ -10,6 +11,10 @@ unsafe impl<T> Sync for StaticTable<T> {}
 impl<T> StaticTable<T> {
 	pub const fn new(inner: T) -> Self {
 		Self(inner)
+	}
+
+	pub const fn get(&'static self) -> &'static T {
+		&self.0
 	}
 
 	pub fn as_mut_ptr(&'static self) -> *mut T {

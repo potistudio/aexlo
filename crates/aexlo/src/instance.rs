@@ -5,15 +5,19 @@ use std::{
 };
 
 use after_effects_sys::{
-	_PF_UtilCallbacks, A_AppID, A_long, A_short, PF_Cmd, PF_Cmd_ABOUT, PF_Cmd_GLOBAL_SETDOWN, PF_Cmd_GLOBAL_SETUP,
-	PF_ColorCallbacks, PF_Err, PF_Err_NONE, PF_Handle, PF_InData, PF_LayerDef, PF_OutData, PF_PLUG_IN_SUBVERS,
-	PF_PLUG_IN_VERSION, PF_ParamList, PF_RationalScale, PF_SpecVersion,
+	_PF_UtilCallbacks, A_AppID, A_long, A_short, PF_Cmd, PF_Cmd_ABOUT, PF_Cmd_DO_DIALOG, PF_Cmd_GLOBAL_SETDOWN,
+	PF_Cmd_GLOBAL_SETUP, PF_Cmd_PARAMS_SETUP, PF_Cmd_UPDATE_PARAMS_UI, PF_Cmd_USER_CHANGED_PARAM, PF_ColorCallbacks,
+	PF_Err, PF_Err_NONE, PF_Handle, PF_InData, PF_LayerDef, PF_OutData, PF_OutFlags, PF_PLUG_IN_SUBVERS,
+	PF_PLUG_IN_VERSION, PF_ParamIndex, PF_ParamList, PF_RationalScale, PF_SpecVersion, PF_UserChangedParamExtra,
 };
 
 use crate::{
+	animation::Track,
 	error::{PluginLoadError, PluginRuntimeError, PluginSetupStage},
 	info::PluginInfo,
-	raw::{StaticTable, ansi},
+	param::{CapturedParam, ParamBlock, ParamDef, ParamStore, ParamValue},
+	raw::{StaticTable, ansi, interact},
+	time::{Time, TimePoint},
 };
 
 const HOST_VERSION: PF_SpecVersion = PF_SpecVersion {
@@ -89,6 +93,20 @@ pub(crate) type PluginEntryPoint = unsafe extern "C" fn(
 	extra: *mut std::ffi::c_void,
 ) -> PF_Err;
 
+/// What the interaction callbacks need while one command runs.
+///
+/// A new context is made for every command and lives on [`PluginInstance::call_command`]'s
+/// stack, so `effect_ref` is only ever valid for that one call into the plugin.
+pub(crate) struct CommandContext {
+	/// The command being run, which decides what callbacks are valid.
+	pub(crate) cmd: PF_Cmd,
+	/// The instance running the command.
+	pub(crate) instance: *mut PluginInstance,
+	/// Parameters the plugin added during `PF_Cmd_PARAMS_SETUP`, copied while
+	/// their strings are still alive.
+	pub(crate) added_params: Vec<CapturedParam>,
+}
+
 /// Represents a loaded plugin instance.
 #[derive(Debug)]
 pub struct PluginInstance {
@@ -106,6 +124,10 @@ pub struct PluginInstance {
 
 	/// Plugin-allocated global state handle returned by `PF_Cmd_GLOBAL_SETUP`.
 	global_data: PF_Handle,
+
+	/// Parameters declared during `PF_Cmd_PARAMS_SETUP` and their current
+	/// values and tracks. Index 0 is the implicit input layer.
+	params: ParamStore,
 
 	/// Whether `PF_Cmd_GLOBAL_SETUP` completed and requires `PF_Cmd_GLOBAL_SETDOWN` on drop.
 	global_setup_complete: bool,
@@ -127,17 +149,19 @@ impl PluginInstance {
 			entry_point,
 			info: PluginInfo::default(),
 			global_data: null_mut(),
+			params: ParamStore::default(),
 			global_setup_complete: false,
 			keep_loaded,
 		}
 	}
 
-	fn build_in_data(&mut self) -> PF_InData {
+	fn build_in_data(&self, cmd: PF_Cmd, effect_ref: *mut CommandContext) -> PF_InData {
 		let one = PF_RationalScale { num: 1, den: 1 };
 		// SAFETY: `PF_InData` is a C struct of integers and pointers for which all-zero bytes are valid.
 		let mut in_data: PF_InData = unsafe { std::mem::zeroed() };
+		in_data.inter = *interact::CALLBACKS.get();
 		in_data.utils = UTIL_CALLBACKS.as_mut_ptr();
-		in_data.effect_ref = std::ptr::from_mut(self).cast();
+		in_data.effect_ref = effect_ref.cast();
 		in_data.version = HOST_VERSION;
 		in_data.serial_num = HOST_SERIAL_NUM;
 		in_data.appl_id = HOST_APPL_ID;
@@ -146,23 +170,65 @@ impl PluginInstance {
 		in_data.downsample_y = one;
 		in_data.pixel_aspect_ratio = one;
 		in_data.global_data = self.global_data;
+		// After Effects fills this only while the plugin builds its parameter
+		// list: the implicit layer parameter alone on a fresh setup.
+		in_data.num_params = if cmd == PF_Cmd_PARAMS_SETUP as PF_Cmd {
+			self.params.len() as A_long
+		} else {
+			0
+		};
 		in_data
 	}
 
 	fn call_command(&mut self, cmd: PF_Cmd) -> Result<PF_OutData, PF_Err> {
-		let mut in_data = self.build_in_data();
+		self.call_command_at(cmd, None, null_mut())
+			.map(|(out_data, _)| out_data)
+	}
+
+	/// Run one command, optionally with the `params[]` array and `in_data`
+	/// time of a moment, and the command's `extra` pointer.
+	///
+	/// Returns the definitions handed to the plugin so the caller can commit
+	/// writes the plugin made to them.
+	fn call_command_at(
+		&mut self,
+		cmd: PF_Cmd,
+		time: Option<Time>,
+		extra: *mut std::ffi::c_void,
+	) -> Result<(PF_OutData, Option<ParamBlock>), PF_Err> {
+		let mut params = time.map(|time| self.params.block_at(TimePoint::from(time)));
+		let mut context = CommandContext {
+			cmd,
+			// SAFETY: the context lives only for this call, during which `self`
+			// is not otherwise borrowed.
+			instance: std::ptr::from_mut(self),
+			added_params: Vec::new(),
+		};
+		let context_ptr = std::ptr::from_mut(&mut context);
+		let mut in_data = self.build_in_data(cmd, context_ptr);
+		if let Some(time) = time {
+			in_data.current_time = time.value();
+			in_data.time_step = time.step();
+			in_data.local_time_step = time.step();
+			in_data.time_scale = time.scale();
+		}
+		let params_ptr = params.as_mut().map_or(null_mut(), ParamBlock::as_mut_ptr);
 		// SAFETY: `PF_OutData` is a C struct of integers and pointers for which all-zero bytes are valid.
 		let mut out_data: PF_OutData = unsafe { std::mem::zeroed() };
 
-		let result =
-			unsafe { (self.entry_point)(cmd, &mut in_data, &mut out_data, null_mut(), null_mut(), null_mut()) };
+		let result = unsafe { (self.entry_point)(cmd, &mut in_data, &mut out_data, params_ptr, null_mut(), extra) };
 
 		if !out_data.global_data.is_null() {
 			self.global_data = out_data.global_data;
 		}
 
 		if result == PF_Err_NONE as PF_Err {
-			Ok(out_data)
+			if cmd == PF_Cmd_PARAMS_SETUP as PF_Cmd {
+				for param in context.added_params {
+					self.params.push(param);
+				}
+			}
+			Ok((out_data, params))
 		} else {
 			Err(result)
 		}
@@ -188,6 +254,16 @@ impl PluginInstance {
 		Ok(())
 	}
 
+	/// Runs `PF_Cmd_PARAMS_SETUP` and keeps the definitions the plugin added.
+	pub(crate) fn params_setup(&mut self) -> Result<(), PluginLoadError> {
+		self.call_command(PF_Cmd_PARAMS_SETUP as PF_Cmd)
+			.map_err(|code| PluginLoadError::SetupFailed {
+				stage: PluginSetupStage::ParamsSetup,
+				code,
+			})?;
+		Ok(())
+	}
+
 	/// Returns the path to the plugin file, if it was loaded from a file.
 	pub fn path(&self) -> Option<&Path> {
 		self.path.as_deref()
@@ -199,6 +275,201 @@ impl PluginInstance {
 		&self.info
 	}
 
+	/// The parameter definitions the plugin declared during `PF_Cmd_PARAMS_SETUP`.
+	///
+	/// Index 0 is the implicit input layer, as in the `params[]` array the
+	/// plugin receives.
+	#[must_use]
+	pub fn param_defs(&self) -> &[ParamDef] {
+		self.params.defs()
+	}
+
+	/// The definition at `index`, or `None` past the last parameter.
+	#[must_use]
+	pub fn param_def(&self, index: usize) -> Option<&ParamDef> {
+		self.params.def(index)
+	}
+
+	/// Indices of the parameters whose declared name is `name`, compared
+	/// case-insensitively and ignoring surrounding whitespace.
+	///
+	/// Index 0 (the input layer) never matches.
+	#[must_use]
+	pub fn param_indices(&self, name: &str) -> Vec<usize> {
+		let name = name.trim();
+		self.params
+			.defs()
+			.iter()
+			.enumerate()
+			.skip(1)
+			.filter(|(_, def)| def.name().trim().eq_ignore_ascii_case(name))
+			.map(|(index, _)| index)
+			.collect()
+	}
+
+	/// Set a parameter's constant value, replacing any track it had.
+	///
+	/// Index 0 is the input layer, which the embedding application supplies
+	/// separately; real parameters start at 1.
+	///
+	/// # Errors
+	/// [`PluginRuntimeError::ParamIndexOutOfBounds`] past the last parameter or
+	/// for index 0, and [`PluginRuntimeError::ParamTypeMismatch`] when `value`
+	/// is not of the parameter's [`kind`](ParamDef::kind).
+	pub fn set_param(&mut self, index: usize, value: ParamValue) -> Result<(), PluginRuntimeError> {
+		let def = self
+			.params
+			.def(index)
+			.filter(|_| index != 0)
+			.ok_or(PluginRuntimeError::ParamIndexOutOfBounds {
+				index,
+				count: self.params.len(),
+			})?;
+		if def.kind() != value.kind() {
+			return Err(PluginRuntimeError::ParamTypeMismatch {
+				index,
+				expected: def.kind(),
+				actual: value.kind(),
+			});
+		}
+		self.params.set_value(index, value);
+		Ok(())
+	}
+
+	/// Keyframe a parameter, or with a constant track set its value.
+	///
+	/// Every way the plugin reads the parameter follows the track: checkouts at
+	/// the time they ask for, and the constant value a command sees. Times are
+	/// in the effect layer's time.
+	///
+	/// # Errors
+	/// As [`Self::set_param`], for the parameter and for every value in the
+	/// track.
+	pub fn set_param_track(&mut self, index: usize, track: Track<ParamValue>) -> Result<(), PluginRuntimeError> {
+		let def = self
+			.params
+			.def(index)
+			.filter(|_| index != 0)
+			.ok_or(PluginRuntimeError::ParamIndexOutOfBounds {
+				index,
+				count: self.params.len(),
+			})?;
+		let expected = def.kind();
+		let check = |value: &ParamValue| {
+			if value.kind() != expected {
+				Err(PluginRuntimeError::ParamTypeMismatch {
+					index,
+					expected,
+					actual: value.kind(),
+				})
+			} else {
+				Ok(())
+			}
+		};
+		if let Some(value) = track.constant() {
+			check(value)?;
+		}
+		for key in track.keys() {
+			check(&key.value)?;
+		}
+		self.params.set_track(index, track);
+		Ok(())
+	}
+
+	/// The value at `time`: a track evaluated there, else the constant value.
+	#[must_use]
+	pub fn param_at(&self, index: usize, time: impl Into<TimePoint>) -> Option<ParamValue> {
+		self.params.value_at(index, time.into())
+	}
+
+	/// The track keyframing the parameter at `index`, or `None` for a constant.
+	#[must_use]
+	pub fn param_track(&self, index: usize) -> Option<&Track<ParamValue>> {
+		self.params.track(index)
+	}
+
+	pub(crate) fn param_store(&self) -> &ParamStore {
+		&self.params
+	}
+
+	/// Tell the plugin that the user changed the parameter at `index`
+	/// (`PF_Cmd_USER_CHANGED_PARAM`), at `time`.
+	///
+	/// This is where an effect reacts to an edit, adjusting dependent
+	/// parameters. If the plugin asks for a parameter-UI refresh, aexlo follows
+	/// with [`Self::update_params_ui`].
+	///
+	/// # Errors
+	/// [`PluginRuntimeError::ParamIndexOutOfBounds`] for index 0 or past the last
+	/// parameter, and [`PluginRuntimeError::Failed`] if the plugin rejects either
+	/// command.
+	pub fn user_changed_param(&mut self, index: usize, time: Time) -> Result<(), PluginRuntimeError> {
+		self.params
+			.def(index)
+			.filter(|_| index != 0)
+			.ok_or(PluginRuntimeError::ParamIndexOutOfBounds {
+				index,
+				count: self.params.len(),
+			})?;
+		let mut extra = PF_UserChangedParamExtra {
+			param_index: index as PF_ParamIndex,
+		};
+		let (out_data, params) = self
+			.call_command_at(
+				PF_Cmd_USER_CHANGED_PARAM as PF_Cmd,
+				Some(time),
+				std::ptr::from_mut(&mut extra).cast(),
+			)
+			.map_err(|_| PluginRuntimeError::Failed)?;
+		if let Some(params) = params {
+			self.commit_plugin_writes(params, time);
+		}
+		let wants_ui = out_data.out_flags & (after_effects_sys::PF_OutFlag_SEND_UPDATE_PARAMS_UI as PF_OutFlags) != 0
+			|| self.info.out_flags().contains(crate::OutFlags::SEND_UPDATE_PARAMS_UI);
+		if wants_ui {
+			self.update_params_ui(time)?;
+		}
+		Ok(())
+	}
+
+	/// Ask the plugin to refresh its parameter UI at `time`
+	/// (`PF_Cmd_UPDATE_PARAMS_UI`).
+	///
+	/// # Errors
+	/// [`PluginRuntimeError::Failed`] if the plugin rejects the command.
+	pub fn update_params_ui(&mut self, time: Time) -> Result<(), PluginRuntimeError> {
+		self.call_command_at(PF_Cmd_UPDATE_PARAMS_UI as PF_Cmd, Some(time), null_mut())
+			.map(|_| ())
+			.map_err(|_| PluginRuntimeError::Failed)
+	}
+
+	/// Bring up the plugin's options dialog (`PF_Cmd_DO_DIALOG`) at `time` and
+	/// return the message the plugin left in `out_data.return_msg`.
+	///
+	/// # Errors
+	/// [`PluginRuntimeError::Failed`] if the plugin rejects the command or leaves
+	/// no readable message.
+	pub fn open_options_dialog(&mut self, time: Time) -> Result<String, PluginRuntimeError> {
+		let (out_data, _) = self
+			.call_command_at(PF_Cmd_DO_DIALOG as PF_Cmd, Some(time), null_mut())
+			.map_err(|_| PluginRuntimeError::Failed)?;
+		message_of(&out_data)
+	}
+
+	/// Commit the values a plugin wrote into the `params[]` array it was handed,
+	/// replacing any track whose current value it changed.
+	fn commit_plugin_writes(&mut self, params: ParamBlock, time: Time) {
+		let at = TimePoint::from(time);
+		for (index, raw) in params.defs().iter().enumerate().skip(1) {
+			let Some(value) = self.params.value_from_raw(index, raw) else {
+				continue;
+			};
+			if self.params.value_at(index, at) != Some(value.clone()) {
+				self.params.set_value(index, value);
+			}
+		}
+	}
+
 	/// Calls the plugin with `PF_Cmd_ABOUT`.
 	///
 	/// # Errors
@@ -208,13 +479,16 @@ impl PluginInstance {
 			.call_command(PF_Cmd_ABOUT as PF_Cmd)
 			.map_err(|_| PluginRuntimeError::Failed)?;
 
-		let bytes = out_data.return_msg.map(|c| c as u8);
-		let message = match CStr::from_bytes_until_nul(&bytes) {
-			Ok(cstr) => cstr.to_string_lossy().into_owned(),
-			Err(_) => return Err(PluginRuntimeError::Failed),
-		};
+		message_of(&out_data)
+	}
+}
 
-		Ok(message)
+/// The text a plugin left in `out_data.return_msg`.
+fn message_of(out_data: &PF_OutData) -> Result<String, PluginRuntimeError> {
+	let bytes = out_data.return_msg.map(|c| c as u8);
+	match CStr::from_bytes_until_nul(&bytes) {
+		Ok(cstr) => Ok(cstr.to_string_lossy().into_owned()),
+		Err(_) => Err(PluginRuntimeError::Failed),
 	}
 }
 
@@ -237,31 +511,64 @@ impl Drop for PluginInstance {
 mod tests {
 	use std::cell::RefCell;
 
-	use after_effects_sys::{A_char, PF_Err_OUT_OF_MEMORY};
+	use after_effects_sys::{A_char, PF_Err_OUT_OF_MEMORY, PF_Param_SLIDER, PF_ParamDef, PF_SliderDef};
 
 	use super::*;
-	use crate::{LoadOptions, OutFlags, OutFlags2, PluginVersion, Stage};
+	use crate::{
+		Keyframe, LoadOptions, OutFlags, OutFlags2, ParamFlags, ParamKind, PluginVersion, Stage, TimePoint, Track,
+	};
 
 	#[derive(Default)]
 	struct RecordedCalls {
 		commands: Vec<PF_Cmd>,
 		global_data_seen: Vec<usize>,
 		in_data_ok: bool,
+		/// `(current_time, param_index, value the plugin was given)` for
+		/// `PF_Cmd_USER_CHANGED_PARAM`.
+		user_changed: Option<(A_long, PF_ParamIndex, i32)>,
+		/// `in_data.current_time` for `PF_Cmd_UPDATE_PARAMS_UI`.
+		ui_time: Option<A_long>,
 	}
 
 	thread_local! {
 		static CALLS: RefCell<RecordedCalls> = RefCell::new(RecordedCalls::default());
+		static CHECKOUT: RefCell<Option<(PF_Err, i32, bool)>> = const { RefCell::new(None) };
 	}
 
 	const SENTINEL_GLOBAL_DATA: usize = 0x1234_5678;
+
+	/// Declare the slider both test plugins use.
+	fn declare_slider(in_ref: &PF_InData) {
+		let mut def: PF_ParamDef = unsafe { std::mem::zeroed() };
+		def.param_type = PF_Param_SLIDER;
+		def.flags = ParamFlags::SUPERVISE.bits() as _;
+		def.ui_width = 100;
+		for (dst, &src) in def.name_do_not_use_directly.iter_mut().zip(b"Noise variation\0") {
+			*dst = src as A_char;
+		}
+		unsafe {
+			def.u.sd = PF_SliderDef {
+				value: 99,
+				dephault: 25,
+				valid_min: 0,
+				valid_max: 100,
+				slider_min: 0,
+				slider_max: 100,
+				..std::mem::zeroed()
+			};
+		}
+		let add_param = in_ref.inter.add_param.expect("add_param is wired");
+		let code = unsafe { add_param(in_ref.effect_ref, 1, &mut def) };
+		assert_eq!(code, PF_Err_NONE as PF_Err);
+	}
 
 	unsafe extern "C" fn fake_plugin(
 		cmd: PF_Cmd,
 		in_data: *mut PF_InData,
 		out_data: *mut PF_OutData,
-		_params: PF_ParamList,
+		params: PF_ParamList,
 		_output: *mut PF_LayerDef,
-		_extra: *mut std::ffi::c_void,
+		extra: *mut std::ffi::c_void,
 	) -> PF_Err {
 		let in_ref = unsafe { &*in_data };
 		let out_ref = unsafe { &mut *out_data };
@@ -273,6 +580,7 @@ mod tests {
 
 			if cmd == PF_Cmd_GLOBAL_SETUP as PF_Cmd {
 				calls.in_data_ok = !in_ref.utils.is_null()
+					&& in_ref.inter.add_param.is_some()
 					&& !in_ref.effect_ref.is_null()
 					&& in_ref.version.major == PF_PLUG_IN_VERSION as A_short
 					&& in_ref.version.minor == PF_PLUG_IN_SUBVERS as A_short
@@ -293,6 +601,26 @@ mod tests {
 			out_ref.out_flags = (OutFlags::DEEP_COLOR_AWARE | OutFlags::I_DO_DIALOG).bits() as _;
 			out_ref.out_flags2 = (OutFlags2::SUPPORTS_SMART_RENDER | OutFlags2::FLOAT_COLOR_AWARE).bits() as _;
 			out_ref.global_data = SENTINEL_GLOBAL_DATA as PF_Handle;
+		} else if cmd == PF_Cmd_PARAMS_SETUP as PF_Cmd {
+			// A slider whose value written at setup differs from its default:
+			// a newly applied effect must start at the default.
+			declare_slider(in_ref);
+			out_ref.num_params = 2;
+		} else if cmd == PF_Cmd_USER_CHANGED_PARAM as PF_Cmd {
+			let extra = unsafe { &*(extra as *const PF_UserChangedParamExtra) };
+			let param = unsafe { *params.add(1) };
+			let value = unsafe { (*param).u.sd.value };
+			CALLS.with(|calls| {
+				calls.borrow_mut().user_changed = Some((in_ref.current_time, extra.param_index, value));
+			});
+			// The plugin's write must be committed after the command.
+			unsafe {
+				(*param).u.sd.value = 77;
+				(*param).uu.change_flags = after_effects_sys::PF_ChangeFlag_CHANGED_VALUE as _;
+			}
+			out_ref.out_flags = after_effects_sys::PF_OutFlag_SEND_UPDATE_PARAMS_UI as _;
+		} else if cmd == PF_Cmd_UPDATE_PARAMS_UI as PF_Cmd {
+			CALLS.with(|calls| calls.borrow_mut().ui_time = Some(in_ref.current_time));
 		} else if cmd == PF_Cmd_ABOUT as PF_Cmd {
 			// Overwriting out_flags here must not clobber the capabilities recorded at GLOBAL_SETUP.
 			out_ref.out_flags = OutFlags::CUSTOM_UI.bits() as _;
@@ -301,8 +629,41 @@ mod tests {
 			for (dst, &src) in out_ref.return_msg.iter_mut().zip(msg) {
 				*dst = src as A_char;
 			}
+		} else if cmd == PF_Cmd_DO_DIALOG as PF_Cmd {
+			let msg = b"Options\0";
+			for (dst, &src) in out_ref.return_msg.iter_mut().zip(msg) {
+				*dst = src as A_char;
+			}
 		}
 
+		PF_Err_NONE as PF_Err
+	}
+
+	unsafe extern "C" fn checkout_plugin(
+		cmd: PF_Cmd,
+		in_data: *mut PF_InData,
+		_out_data: *mut PF_OutData,
+		_params: PF_ParamList,
+		_output: *mut PF_LayerDef,
+		_extra: *mut std::ffi::c_void,
+	) -> PF_Err {
+		let in_ref = unsafe { &*in_data };
+		if cmd == PF_Cmd_PARAMS_SETUP as PF_Cmd {
+			declare_slider(in_ref);
+		} else if cmd == PF_Cmd_ABOUT as PF_Cmd {
+			let mut def: PF_ParamDef = unsafe { std::mem::zeroed() };
+			let checkout = in_ref.inter.checkout_param.expect("checkout_param is wired");
+			// One second into a 30 fps comp.
+			let code = unsafe { checkout(in_ref.effect_ref, 1, 30, 1, 30, &mut def) };
+			let value = if def.param_type == PF_Param_SLIDER {
+				unsafe { def.u.sd.value }
+			} else {
+				-1
+			};
+			let checkin = in_ref.inter.checkin_param.expect("checkin_param is wired");
+			let checked_in = unsafe { checkin(in_ref.effect_ref, &mut def) } == PF_Err_NONE as PF_Err;
+			CHECKOUT.with(|seen| *seen.borrow_mut() = Some((code, value, checked_in)));
+		}
 		PF_Err_NONE as PF_Err
 	}
 
@@ -323,6 +684,27 @@ mod tests {
 		}
 	}
 
+	unsafe extern "C" fn failing_params_setup_plugin(
+		cmd: PF_Cmd,
+		_in_data: *mut PF_InData,
+		out_data: *mut PF_OutData,
+		_params: PF_ParamList,
+		_output: *mut PF_LayerDef,
+		_extra: *mut std::ffi::c_void,
+	) -> PF_Err {
+		CALLS.with(|calls| calls.borrow_mut().commands.push(cmd));
+
+		if cmd == PF_Cmd_PARAMS_SETUP as PF_Cmd {
+			PF_Err_OUT_OF_MEMORY as PF_Err
+		} else if cmd == PF_Cmd_GLOBAL_SETUP as PF_Cmd {
+			let out_ref = unsafe { &mut *out_data };
+			out_ref.global_data = SENTINEL_GLOBAL_DATA as PF_Handle;
+			PF_Err_NONE as PF_Err
+		} else {
+			PF_Err_NONE as PF_Err
+		}
+	}
+
 	#[test]
 	fn from_entry_with_options_runs_setup_and_setdown() {
 		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
@@ -337,7 +719,11 @@ mod tests {
 		CALLS.with(|calls| {
 			assert_eq!(
 				calls.borrow().commands,
-				vec![PF_Cmd_GLOBAL_SETUP as PF_Cmd, PF_Cmd_GLOBAL_SETDOWN as PF_Cmd]
+				vec![
+					PF_Cmd_GLOBAL_SETUP as PF_Cmd,
+					PF_Cmd_PARAMS_SETUP as PF_Cmd,
+					PF_Cmd_GLOBAL_SETDOWN as PF_Cmd,
+				]
 			);
 		});
 	}
@@ -415,13 +801,208 @@ mod tests {
 				calls.commands,
 				vec![
 					PF_Cmd_GLOBAL_SETUP as PF_Cmd,
+					PF_Cmd_PARAMS_SETUP as PF_Cmd,
 					PF_Cmd_ABOUT as PF_Cmd,
 					PF_Cmd_GLOBAL_SETDOWN as PF_Cmd,
 				]
 			);
 			assert_eq!(
 				calls.global_data_seen,
-				vec![0, SENTINEL_GLOBAL_DATA, SENTINEL_GLOBAL_DATA]
+				vec![0, SENTINEL_GLOBAL_DATA, SENTINEL_GLOBAL_DATA, SENTINEL_GLOBAL_DATA]
+			);
+		});
+	}
+
+	#[test]
+	fn params_setup_captures_the_declared_parameters() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
+		let defs = instance.param_defs();
+		assert_eq!(defs.len(), 2);
+		assert_eq!(defs[0].kind(), ParamKind::Layer);
+		assert_eq!(defs[1].name(), "Noise variation");
+		assert_eq!(defs[1].kind(), ParamKind::Slider);
+		assert_eq!(defs[1].flags(), ParamFlags::SUPERVISE);
+		assert_eq!(defs[1].ui_size(), (100, 0));
+		assert_eq!(defs[1].default_value(), Some(&ParamValue::Slider(25)));
+		assert_eq!(instance.param_indices("  noise VARIATION "), vec![1]);
+		assert!(instance.param_indices("noise").is_empty());
+	}
+
+	#[test]
+	fn params_start_at_their_defaults_and_follow_values_and_tracks() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
+		assert_eq!(instance.param_at(1, TimePoint::ZERO), Some(ParamValue::Slider(25)));
+		assert!(instance.param_track(1).is_none());
+
+		instance
+			.set_param(1, ParamValue::Slider(50))
+			.expect("a slider takes a slider");
+		assert_eq!(instance.param_at(1, TimePoint::ZERO), Some(ParamValue::Slider(50)));
+		assert!(matches!(
+			instance.set_param(1, ParamValue::Float(1.0)),
+			Err(PluginRuntimeError::ParamTypeMismatch {
+				expected: ParamKind::Slider,
+				actual: ParamKind::FloatSlider,
+				..
+			})
+		));
+		assert!(matches!(
+			instance.set_param(0, ParamValue::Layer(None)),
+			Err(PluginRuntimeError::ParamIndexOutOfBounds { index: 0, .. })
+		));
+		assert!(matches!(
+			instance.set_param(9, ParamValue::Slider(0)),
+			Err(PluginRuntimeError::ParamIndexOutOfBounds { index: 9, .. })
+		));
+
+		let track = Track::keyed(vec![
+			Keyframe::linear(TimePoint::frame(0, 30), ParamValue::Slider(0)),
+			Keyframe::linear(TimePoint::frame(30, 30), ParamValue::Slider(100)),
+		])
+		.expect("two different times");
+		instance
+			.set_param_track(1, track)
+			.expect("a slider track takes sliders");
+		assert_eq!(
+			instance.param_at(1, TimePoint::frame(15, 30)),
+			Some(ParamValue::Slider(50))
+		);
+		assert_eq!(
+			instance.param_at(1, TimePoint::frame(60, 30)),
+			Some(ParamValue::Slider(100))
+		);
+		assert!(instance.param_track(1).is_some());
+
+		// Setting a constant replaces the track.
+		instance
+			.set_param(1, ParamValue::Slider(7))
+			.expect("a slider takes a slider");
+		assert!(instance.param_track(1).is_none());
+		assert_eq!(
+			instance.param_at(1, TimePoint::frame(15, 30)),
+			Some(ParamValue::Slider(7))
+		);
+	}
+
+	#[test]
+	fn a_track_whose_values_do_not_match_the_parameter_is_refused() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
+		let track = Track::keyed(vec![
+			Keyframe::linear(TimePoint::frame(0, 30), ParamValue::Slider(0)),
+			Keyframe::linear(TimePoint::frame(30, 30), ParamValue::Float(1.0)),
+		])
+		.expect("two different times");
+		assert!(matches!(
+			instance.set_param_track(1, track),
+			Err(PluginRuntimeError::ParamTypeMismatch { .. })
+		));
+		assert_eq!(instance.param_at(1, TimePoint::ZERO), Some(ParamValue::Slider(25)));
+	}
+
+	#[test]
+	fn user_changed_param_passes_time_and_commits_plugin_writes() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
+		instance
+			.user_changed_param(1, Time::frame(15, 30))
+			.expect("user changed should succeed");
+
+		assert_eq!(CALLS.with(|calls| calls.borrow().user_changed), Some((15, 1, 25)));
+		assert_eq!(CALLS.with(|calls| calls.borrow().ui_time), Some(15));
+		assert_eq!(instance.param_at(1, TimePoint::ZERO), Some(ParamValue::Slider(77)));
+		drop(instance);
+
+		CALLS.with(|calls| {
+			assert_eq!(
+				calls.borrow().commands,
+				vec![
+					PF_Cmd_GLOBAL_SETUP as PF_Cmd,
+					PF_Cmd_PARAMS_SETUP as PF_Cmd,
+					PF_Cmd_USER_CHANGED_PARAM as PF_Cmd,
+					PF_Cmd_UPDATE_PARAMS_UI as PF_Cmd,
+					PF_Cmd_GLOBAL_SETDOWN as PF_Cmd,
+				]
+			);
+		});
+	}
+
+	#[test]
+	fn user_changed_param_refuses_an_index_the_plugin_does_not_have() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
+		for index in [0, 2, 99] {
+			assert!(matches!(
+				instance.user_changed_param(index, Time::default()),
+				Err(PluginRuntimeError::ParamIndexOutOfBounds { index: bad, .. }) if bad == index
+			));
+		}
+	}
+
+	#[test]
+	fn checkout_param_answers_the_value_at_the_time_asked_for() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+		CHECKOUT.with(|seen| *seen.borrow_mut() = None);
+
+		let mut instance = unsafe { PluginInstance::from_entry(checkout_plugin) }.expect("setup should succeed");
+		let track = Track::keyed(vec![
+			Keyframe::linear(TimePoint::frame(0, 30), ParamValue::Slider(0)),
+			Keyframe::linear(TimePoint::frame(30, 30), ParamValue::Slider(100)),
+		])
+		.expect("two different times");
+		instance
+			.set_param_track(1, track)
+			.expect("a slider track takes sliders");
+		instance.about().expect("about should succeed");
+
+		assert_eq!(
+			CHECKOUT.with(|seen| *seen.borrow()),
+			Some((PF_Err_NONE as PF_Err, 100, true))
+		);
+	}
+
+	#[test]
+	fn open_options_dialog_returns_the_plugins_message() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
+		assert_eq!(
+			instance
+				.open_options_dialog(Time::frame(0, 30))
+				.expect("dialog should succeed"),
+			"Options"
+		);
+	}
+
+	#[test]
+	fn failed_params_setup_returns_error_and_still_sets_down() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let err =
+			unsafe { PluginInstance::from_entry(failing_params_setup_plugin) }.expect_err("params setup should fail");
+		assert!(matches!(
+			err,
+			PluginLoadError::SetupFailed {
+				stage: PluginSetupStage::ParamsSetup,
+				code,
+			} if code == PF_Err_OUT_OF_MEMORY as PF_Err
+		));
+
+		CALLS.with(|calls| {
+			assert_eq!(
+				calls.borrow().commands,
+				vec![
+					PF_Cmd_GLOBAL_SETUP as PF_Cmd,
+					PF_Cmd_PARAMS_SETUP as PF_Cmd,
+					PF_Cmd_GLOBAL_SETDOWN as PF_Cmd,
+				]
 			);
 		});
 	}
@@ -483,6 +1064,17 @@ mod tests {
 		assert!(!info.supports_gpu());
 		assert!(!info.has_options_button());
 		assert!(!info.has_custom_ui());
+
+		let defs = instance.param_defs();
+		assert_eq!(defs.len(), 2);
+		assert_eq!(defs[0].kind(), ParamKind::Layer);
+		let noise = &defs[1];
+		assert_eq!(noise.name(), "Noise variation");
+		assert_eq!(noise.kind(), ParamKind::FloatSlider);
+		assert_eq!(noise.default_value(), Some(&ParamValue::Float(10.0)));
+		assert_eq!(noise.slider_range(), Some((0.0, 100.0)));
+		assert_eq!(instance.param_at(1, TimePoint::ZERO), Some(ParamValue::Float(10.0)));
+		assert_eq!(instance.param_indices("noise variation"), vec![1]);
 
 		let about = instance.about().expect("SDK_Noise about should succeed");
 		assert!(about.contains("SDK_Noise"), "unexpected about text: {about}");

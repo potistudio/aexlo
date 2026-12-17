@@ -52,6 +52,7 @@ impl PluginInstance {
 
 		let mut instance = Self::new(Some(path.to_path_buf()), Some(lib), entry_point, options.keep_loaded);
 		instance.global_setup()?;
+		instance.params_setup()?;
 
 		Ok(instance)
 	}
@@ -69,6 +70,7 @@ impl PluginInstance {
 	) -> Result<Self, PluginLoadError> {
 		let mut instance = Self::new(None, None, entry, options.keep_loaded);
 		instance.global_setup()?;
+		instance.params_setup()?;
 
 		Ok(instance)
 	}
