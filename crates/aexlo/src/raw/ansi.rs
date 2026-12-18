@@ -4,7 +4,7 @@ use after_effects_sys::{A_FpLong, A_char, PF_ANSICallbacksBlock};
 
 // The platform's own `vsprintf`. The UCRT defines it inline in its headers;
 // `legacy_stdio_definitions` is the library that exports it.
-#[cfg_attr(windows, link(name = "legacy_stdio_definitions"))]
+#[cfg_attr(all(windows, target_env = "msvc"), link(name = "legacy_stdio_definitions"))]
 unsafe extern "C" {
 	fn vsprintf(dst: *mut std::ffi::c_char, fmt: *const std::ffi::c_char, args: std::ffi::VaList) -> std::ffi::c_int;
 }
@@ -78,6 +78,7 @@ pub(crate) const CALLBACKS: PF_ANSICallbacksBlock = PF_ANSICallbacksBlock {
 #[cfg(test)]
 mod tests {
 	use std::ffi::CStr;
+	use std::ptr::{null, null_mut};
 
 	use super::*;
 
@@ -124,6 +125,14 @@ mod tests {
 
 		assert_eq!(written, 2);
 		assert_eq!(unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_str(), Ok("42"));
+	}
+
+	#[test]
+	fn sprintf_callback_rejects_null_pointers() {
+		let mut buffer = [0 as A_char; 8];
+
+		assert_eq!(unsafe { sprintf_sys(null_mut(), c"%d".as_ptr(), 1) }, -1);
+		assert_eq!(unsafe { sprintf_sys(buffer.as_mut_ptr(), null(), 1) }, -1);
 	}
 
 	#[test]
