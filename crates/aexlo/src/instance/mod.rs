@@ -1013,19 +1013,19 @@ mod tests {
 		));
 
 		let track = Track::keyed(vec![
-			Keyframe::linear(TimePoint::frame(0, 30), ParamValue::Slider(0)),
-			Keyframe::linear(TimePoint::frame(30, 30), ParamValue::Slider(100)),
+			Keyframe::linear(TimePoint::new(0, 30).unwrap(), ParamValue::Slider(0)),
+			Keyframe::linear(TimePoint::new(30, 30).unwrap(), ParamValue::Slider(100)),
 		])
 		.expect("two different times");
 		instance
 			.set_param_track(1, track)
 			.expect("a slider track takes sliders");
 		assert_eq!(
-			instance.param_at(1, TimePoint::frame(15, 30)),
+			instance.param_at(1, TimePoint::new(15, 30).unwrap()),
 			Some(ParamValue::Slider(50))
 		);
 		assert_eq!(
-			instance.param_at(1, TimePoint::frame(60, 30)),
+			instance.param_at(1, TimePoint::new(60, 30).unwrap()),
 			Some(ParamValue::Slider(100))
 		);
 		assert!(instance.param_track(1).is_some());
@@ -1036,7 +1036,7 @@ mod tests {
 			.expect("a slider takes a slider");
 		assert!(instance.param_track(1).is_none());
 		assert_eq!(
-			instance.param_at(1, TimePoint::frame(15, 30)),
+			instance.param_at(1, TimePoint::new(15, 30).unwrap()),
 			Some(ParamValue::Slider(7))
 		);
 	}
@@ -1047,8 +1047,8 @@ mod tests {
 
 		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
 		let track = Track::keyed(vec![
-			Keyframe::linear(TimePoint::frame(0, 30), ParamValue::Slider(0)),
-			Keyframe::linear(TimePoint::frame(30, 30), ParamValue::Float(1.0)),
+			Keyframe::linear(TimePoint::new(0, 30).unwrap(), ParamValue::Slider(0)),
+			Keyframe::linear(TimePoint::new(30, 30).unwrap(), ParamValue::Float(1.0)),
 		])
 		.expect("two different times");
 		assert!(matches!(
@@ -1064,7 +1064,7 @@ mod tests {
 
 		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
 		instance
-			.user_changed_param(1, Time::frame(15, 30))
+			.user_changed_param(1, Time::new(15, 1, 30).unwrap())
 			.expect("user changed should succeed");
 
 		assert_eq!(CALLS.with(|calls| calls.borrow().user_changed), Some((15, 1, 25)));
@@ -1122,8 +1122,8 @@ mod tests {
 
 		let mut instance = unsafe { PluginInstance::from_entry(checkout_plugin) }.expect("setup should succeed");
 		let track = Track::keyed(vec![
-			Keyframe::linear(TimePoint::frame(0, 30), ParamValue::Slider(0)),
-			Keyframe::linear(TimePoint::frame(30, 30), ParamValue::Slider(100)),
+			Keyframe::linear(TimePoint::new(0, 30).unwrap(), ParamValue::Slider(0)),
+			Keyframe::linear(TimePoint::new(30, 30).unwrap(), ParamValue::Slider(100)),
 		])
 		.expect("two different times");
 		instance
@@ -1144,7 +1144,7 @@ mod tests {
 		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
 		assert_eq!(
 			instance
-				.open_options_dialog(Time::frame(0, 30))
+				.open_options_dialog(Time::new(0, 1, 30).unwrap())
 				.expect("dialog should succeed"),
 			"Options"
 		);

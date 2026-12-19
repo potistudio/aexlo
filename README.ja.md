@@ -70,7 +70,7 @@ fn main() -> aexlo::Result<()> {
 
     fx.set_input_layer(Layer::<Depth8>::black(1920, 1080));
     fx.set_param(1, ParamValue::Float(0.5))?;
-    fx.set_time(Time::frame(0, 30));
+    fx.set_time(Time::new(0, 1, 30).unwrap());
     fx.render_frame()?;
     let output: Layer<Depth8> = fx.read_output()?;
     Ok(())
@@ -123,13 +123,13 @@ fn main() -> aexlo::Result<()> {
 
     // Extrude の「Extrusion Length Back」。
     let length = Track::keyed(vec![
-        Keyframe::linear(TimePoint::frame(0, 30), ParamValue::Float(0.0)),
-        Keyframe::linear(TimePoint::frame(30, 30), ParamValue::Float(200.0)),
+        Keyframe::linear(TimePoint::new(0, 30).unwrap(), ParamValue::Float(0.0)),
+        Keyframe::linear(TimePoint::new(30, 30).unwrap(), ParamValue::Float(200.0)),
     ])
     .expect("two different times");
     fx.set_param_track(27, length)?;
 
-    fx.set_time(Time::frame(15, 30)); // 100
+    fx.set_time(Time::new(15, 1, 30).unwrap()); // 100
     fx.render_frame()?;
     let output: Layer<Depth8> = fx.read_output()?;
     Ok(())

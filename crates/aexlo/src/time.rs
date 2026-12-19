@@ -17,7 +17,7 @@ use std::cmp::Ordering;
 /// use aexlo::Time;
 ///
 /// // Frame 48 of a 24 fps comp: two seconds in.
-/// let t = Time::frame(48, 24);
+/// let t = Time::new(48, 1, 24).unwrap();
 /// assert_eq!(t.seconds(), 2.0);
 ///
 /// // 29.97 fps: 1001 / 30000 seconds per frame.
@@ -41,20 +41,6 @@ impl Time {
 			Some(Self { value, step, scale })
 		} else {
 			None
-		}
-	}
-
-	/// Frame `frame` of a comp running at a whole `fps` frames per second.
-	///
-	/// # Panics
-	/// If `fps` is zero.
-	#[must_use]
-	pub const fn frame(frame: i32, fps: u32) -> Self {
-		assert!(fps > 0, "frame rate must be positive");
-		Self {
-			value: frame,
-			step: 1,
-			scale: fps,
 		}
 	}
 
@@ -108,7 +94,11 @@ impl Time {
 impl Default for Time {
 	/// Frame 0 of a 30 fps comp.
 	fn default() -> Self {
-		Self::frame(0, 30)
+		Self {
+			value: 0,
+			step: 1,
+			scale: 30,
+		}
 	}
 }
 
@@ -151,19 +141,6 @@ impl TimePoint {
 	#[must_use]
 	pub const fn new(value: i32, scale: u32) -> Option<Self> {
 		if scale > 0 { Some(Self { value, scale }) } else { None }
-	}
-
-	/// Frame `frame` at a whole `fps` frames per second.
-	///
-	/// # Panics
-	/// If `fps` is zero.
-	#[must_use]
-	pub const fn frame(frame: i32, fps: u32) -> Self {
-		assert!(fps > 0, "frame rate must be positive");
-		Self {
-			value: frame,
-			scale: fps,
-		}
 	}
 
 	/// A whole number of seconds.
@@ -257,16 +234,16 @@ mod tests {
 		let t = Time::new(10010, 1001, 30000).unwrap();
 		assert_eq!((t.value(), t.step(), t.scale()), (10010, 1001, 30000));
 		assert_eq!(t.into_parts(), (10010, 1001, 30000));
-		assert_eq!(Time::frame(7, 24).into_parts(), (7, 1, 24));
+		assert_eq!(Time::new(7, 1, 24).unwrap().into_parts(), (7, 1, 24));
 	}
 
 	#[test]
 	fn time_equality_is_structural_but_instants_compare_exactly() {
-		let a = Time::frame(12, 24);
-		let b = Time::frame(24, 48);
+		let a = Time::new(12, 1, 24).unwrap();
+		let b = Time::new(24, 1, 48).unwrap();
 		assert_ne!(a, b);
 		assert!(a.is_same_instant(b));
-		assert!(!a.is_same_instant(Time::frame(13, 24)));
+		assert!(!a.is_same_instant(Time::new(13, 1, 24).unwrap()));
 		let max = Time::new(i32::MAX, 1, u32::MAX).unwrap();
 		assert!(max.is_same_instant(max));
 		assert!(!max.is_same_instant(Time::new(i32::MIN, 1, u32::MAX).unwrap()));
@@ -274,7 +251,7 @@ mod tests {
 
 	#[test]
 	fn time_default_is_frame_zero_at_30_fps() {
-		assert_eq!(Time::default(), Time::frame(0, 30));
+		assert_eq!(Time::default(), Time::new(0, 1, 30).unwrap());
 	}
 
 	#[test]

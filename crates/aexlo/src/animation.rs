@@ -67,11 +67,11 @@ pub trait Animate: Clone {
 /// use aexlo::{Keyframe, TimePoint, Track};
 ///
 /// let fade = Track::keyed(vec![
-///     Keyframe::linear(TimePoint::frame(0, 30), 0.0),
-///     Keyframe::linear(TimePoint::frame(30, 30), 100.0),
+///     Keyframe::linear(TimePoint::new(0, 30).unwrap(), 0.0),
+///     Keyframe::linear(TimePoint::new(30, 30).unwrap(), 100.0),
 /// ])
 /// .unwrap();
-/// assert_eq!(fade.at(TimePoint::frame(15, 30)), 50.0);
+/// assert_eq!(fade.at(TimePoint::new(15, 30).unwrap()), 50.0);
 /// assert_eq!(Track::new(7.0).at(TimePoint::ZERO), 7.0);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -210,10 +210,10 @@ mod tests {
 
 	fn ramp() -> Track<f64> {
 		Track::keyed(vec![
-			Keyframe::linear(TimePoint::frame(30, 30), 100.0),
-			Keyframe::linear(TimePoint::frame(-15, 30), -50.0),
-			Keyframe::hold(TimePoint::frame(60, 30), 10.0),
-			Keyframe::linear(TimePoint::frame(90, 30), 20.0),
+			Keyframe::linear(TimePoint::new(30, 30).unwrap(), 100.0),
+			Keyframe::linear(TimePoint::new(-15, 30).unwrap(), -50.0),
+			Keyframe::hold(TimePoint::new(60, 30).unwrap(), 10.0),
+			Keyframe::linear(TimePoint::new(90, 30).unwrap(), 20.0),
 		])
 		.unwrap()
 	}
@@ -221,11 +221,11 @@ mod tests {
 	#[test]
 	fn the_ends_hold_and_the_middle_interpolates() {
 		let track = ramp();
-		assert_eq!(track.at(TimePoint::frame(-900, 30)), -50.0);
-		assert_eq!(track.at(TimePoint::frame(-15, 30)), -50.0);
+		assert_eq!(track.at(TimePoint::new(-900, 30).unwrap()), -50.0);
+		assert_eq!(track.at(TimePoint::new(-15, 30).unwrap()), -50.0);
 		assert_eq!(track.at(TimePoint::ZERO), 0.0);
-		assert_eq!(track.at(TimePoint::frame(45, 30)), 55.0);
-		assert_eq!(track.at(TimePoint::frame(900, 30)), 20.0);
+		assert_eq!(track.at(TimePoint::new(45, 30).unwrap()), 55.0);
+		assert_eq!(track.at(TimePoint::new(900, 30).unwrap()), 20.0);
 	}
 
 	#[test]
@@ -240,7 +240,7 @@ mod tests {
 	fn the_same_instant_is_the_same_value_in_any_scale_and_order() {
 		let track = ramp();
 		for frame in [80, -40, 3, 44, 3, 0, 61, -15] {
-			let value = track.at(TimePoint::frame(frame, 30));
+			let value = track.at(TimePoint::new(frame, 30).unwrap());
 			assert_eq!(value, track.at(TimePoint::new(frame * 1000, 30_000).unwrap()));
 			assert_eq!(value, track.at(TimePoint::new(frame * 7, 210).unwrap()));
 		}
