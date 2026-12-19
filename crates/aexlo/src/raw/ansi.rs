@@ -41,14 +41,16 @@ unsafe extern "C" {
 /// `fmt` is a valid, null-terminated C string, and the variadic arguments
 /// match its conversions.
 pub(crate) unsafe extern "C" fn sprintf_sys(dst: *mut A_char, fmt: *const A_char, args: ...) -> std::ffi::c_int {
-	std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+	// Crash strategy, docs/crash.md §3: `sprintf` takes no `effect_ref`, so the
+	// guard stashes a panic on the thread-local context of the command in
+	// progress, and the plugin sees `-1`, sprintf's error value.
+	super::guard(-1, std::ptr::null_mut(), || {
 		if dst.is_null() || fmt.is_null() {
 			return -1;
 		}
 
 		unsafe { vsprintf(dst, fmt, args) }
-	}))
-	.unwrap_or(-1)
+	})
 }
 
 /// The ANSI callbacks block.

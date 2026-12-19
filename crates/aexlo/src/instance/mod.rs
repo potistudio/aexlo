@@ -1,9 +1,11 @@
 mod load;
 
 use std::{
+	any::Any,
 	ffi::CStr,
 	path::{Path, PathBuf},
 	ptr::null_mut,
+	sync::Mutex,
 };
 
 pub use load::LoadOptions;
@@ -11,8 +13,9 @@ pub use load::LoadOptions;
 use after_effects_sys::{
 	_PF_UtilCallbacks, A_AppID, A_long, A_short, PF_Cmd, PF_Cmd_ABOUT, PF_Cmd_DO_DIALOG, PF_Cmd_GLOBAL_SETDOWN,
 	PF_Cmd_GLOBAL_SETUP, PF_Cmd_PARAMS_SETUP, PF_Cmd_UPDATE_PARAMS_UI, PF_Cmd_USER_CHANGED_PARAM, PF_ColorCallbacks,
-	PF_Err, PF_Err_NONE, PF_Handle, PF_InData, PF_LayerDef, PF_OutData, PF_OutFlags, PF_PLUG_IN_SUBVERS,
-	PF_PLUG_IN_VERSION, PF_ParamIndex, PF_ParamList, PF_RationalScale, PF_SpecVersion, PF_UserChangedParamExtra,
+	PF_Err, PF_Err_INTERNAL_STRUCT_DAMAGED, PF_Err_NONE, PF_Handle, PF_InData, PF_LayerDef, PF_OutData, PF_OutFlags,
+	PF_PLUG_IN_SUBVERS, PF_PLUG_IN_VERSION, PF_ParamIndex, PF_ParamList, PF_RationalScale, PF_SpecVersion,
+	PF_UserChangedParamExtra,
 };
 
 use crate::{
@@ -20,7 +23,7 @@ use crate::{
 	error::{PluginLoadError, PluginRuntimeError, PluginSetupStage},
 	info::PluginInfo,
 	param::{CapturedParam, ParamBlock, ParamDef, ParamStore, ParamValue},
-	raw::{StaticTable, ansi, interact},
+	raw::{CommandScope, StaticTable, ansi, interact},
 	time::{Time, TimePoint},
 };
 
@@ -109,6 +112,29 @@ pub(crate) struct CommandContext {
 	/// Parameters the plugin added during `PF_Cmd_PARAMS_SETUP`, copied while
 	/// their strings are still alive.
 	pub(crate) added_params: Vec<CapturedParam>,
+	/// The first panic a callback caught during this command, to be resumed
+	/// once the plugin returns (crash strategy, docs/crash.md §3). A mutex so
+	/// a plugin can call back from a thread of its own.
+	pub(crate) stashed_panic: Mutex<Option<Box<dyn Any + Send>>>,
+}
+
+impl CommandContext {
+	/// Stashes the first panic of the command; later ones are dropped in favor
+	/// of it (docs/crash.md §3).
+	pub(crate) fn stash_panic(&self, payload: Box<dyn Any + Send>) {
+		let mut slot = self.stashed_panic.lock().expect("the stash never poisons its lock");
+		if slot.is_none() {
+			*slot = Some(payload);
+		}
+	}
+
+	/// Takes the stashed panic, if a callback caught one during the command.
+	pub(crate) fn take_stashed_panic(&mut self) -> Option<Box<dyn Any + Send>> {
+		self.stashed_panic
+			.lock()
+			.expect("the stash never poisons its lock")
+			.take()
+	}
 }
 
 /// Internal state of a plugin instance without teardown on drop.
@@ -134,6 +160,11 @@ pub(crate) struct InstanceCore {
 	/// Parameters declared during `PF_Cmd_PARAMS_SETUP` and their current
 	/// values and tracks. Index 0 is the implicit input layer.
 	params: ParamStore,
+
+	/// Set when a command caught a panic in one of aexlo's callbacks: the
+	/// instance then refuses further plugin calls, including setdown on drop
+	/// (crash strategy, docs/crash.md §4).
+	poisoned: bool,
 }
 
 impl InstanceCore {
@@ -144,6 +175,7 @@ impl InstanceCore {
 			info: PluginInfo::default(),
 			global_data: null_mut(),
 			params: ParamStore::default(),
+			poisoned: false,
 		}
 	}
 
@@ -195,7 +227,12 @@ impl InstanceCore {
 			// is not otherwise borrowed.
 			instance: std::ptr::from_mut(self),
 			added_params: Vec::new(),
+			stashed_panic: Mutex::new(None),
 		};
+		// Registers the context for callbacks that take no `effect_ref`, and
+		// restores the previous registration on the way out, unwind included
+		// (crash strategy, docs/crash.md §3).
+		let _scope = CommandScope::new(&mut context);
 		let context_ptr = std::ptr::from_mut(&mut context);
 		let mut in_data = self.build_in_data(cmd, context_ptr);
 		if let Some(time) = time {
@@ -209,6 +246,10 @@ impl InstanceCore {
 		let mut out_data: PF_OutData = unsafe { std::mem::zeroed() };
 
 		let result = unsafe { (self.entry_point)(cmd, &mut in_data, &mut out_data, params_ptr, null_mut(), extra) };
+
+		// Crash strategy, docs/crash.md §3–4: a callback that panicked during
+		// the command resumes its panic here, before anything is committed.
+		self.resolve_stashed_panic(&mut context)?;
 
 		if !out_data.global_data.is_null() {
 			self.global_data = out_data.global_data;
@@ -224,6 +265,22 @@ impl InstanceCore {
 		} else {
 			Err(result)
 		}
+	}
+
+	/// Ends a command by resuming the panic a callback stashed, if any (crash
+	/// strategy, docs/crash.md §3–4): the instance is poisoned first, and the
+	/// original panic is re-raised for the caller to see — unless another panic
+	/// is already in flight, which resuming would turn into a double-panic
+	/// abort, so the command ends as an error instead.
+	fn resolve_stashed_panic(&mut self, context: &mut CommandContext) -> Result<(), PF_Err> {
+		let Some(payload) = context.take_stashed_panic() else {
+			return Ok(());
+		};
+		self.poisoned = true;
+		if std::thread::panicking() {
+			return Err(PF_Err_INTERNAL_STRUCT_DAMAGED as PF_Err);
+		}
+		std::panic::resume_unwind(payload)
 	}
 
 	/// Runs `PF_Cmd_GLOBAL_SETUP` and records the version, flags, and `global_data` declared by the plugin.
@@ -394,6 +451,16 @@ impl PluginInstance {
 		self.core.params.track(index)
 	}
 
+	/// Refuses commands once a callback panicked during an earlier command
+	/// (crash strategy, docs/crash.md §4).
+	fn require_not_poisoned(&self) -> Result<(), PluginRuntimeError> {
+		if self.core.poisoned {
+			Err(PluginRuntimeError::Poisoned)
+		} else {
+			Ok(())
+		}
+	}
+
 	/// Tell the plugin that the user changed the parameter at `index`
 	/// (`PF_Cmd_USER_CHANGED_PARAM`), at `time`.
 	///
@@ -403,9 +470,11 @@ impl PluginInstance {
 	///
 	/// # Errors
 	/// [`PluginRuntimeError::ParamIndexOutOfBounds`] for index 0 or past the last
-	/// parameter, and [`PluginRuntimeError::Failed`] if the plugin rejects either
+	/// parameter, [`PluginRuntimeError::Poisoned`] once an earlier command caught
+	/// a panic, and [`PluginRuntimeError::Failed`] if the plugin rejects either
 	/// command.
 	pub fn user_changed_param(&mut self, index: usize, time: Time) -> Result<(), PluginRuntimeError> {
+		self.require_not_poisoned()?;
 		self.core
 			.params
 			.def(index)
@@ -424,7 +493,7 @@ impl PluginInstance {
 				Some(time),
 				std::ptr::from_mut(&mut extra).cast(),
 			)
-			.map_err(|_| PluginRuntimeError::Failed)?;
+			.map_err(|code| PluginRuntimeError::Failed { code })?;
 		if let Some(params) = params {
 			self.commit_plugin_writes(params, time);
 		}
@@ -444,25 +513,30 @@ impl PluginInstance {
 	/// (`PF_Cmd_UPDATE_PARAMS_UI`).
 	///
 	/// # Errors
-	/// [`PluginRuntimeError::Failed`] if the plugin rejects the command.
+	/// [`PluginRuntimeError::Poisoned`] once an earlier command caught a panic,
+	/// and [`PluginRuntimeError::Failed`] if the plugin rejects the command.
 	pub fn update_params_ui(&mut self, time: Time) -> Result<(), PluginRuntimeError> {
+		self.require_not_poisoned()?;
 		self.core
 			.call_command_at(PF_Cmd_UPDATE_PARAMS_UI as PF_Cmd, Some(time), null_mut())
 			.map(|_| ())
-			.map_err(|_| PluginRuntimeError::Failed)
+			.map_err(|code| PluginRuntimeError::Failed { code })
 	}
 
 	/// Bring up the plugin's options dialog (`PF_Cmd_DO_DIALOG`) at `time` and
 	/// return the message the plugin left in `out_data.return_msg`.
 	///
 	/// # Errors
-	/// [`PluginRuntimeError::Failed`] if the plugin rejects the command or leaves
-	/// no readable message.
+	/// [`PluginRuntimeError::Poisoned`] once an earlier command caught a panic,
+	/// [`PluginRuntimeError::Failed`] if the plugin rejects the command, and
+	/// [`PluginRuntimeError::UnreadableMessage`] if it leaves no readable
+	/// message.
 	pub fn open_options_dialog(&mut self, time: Time) -> Result<String, PluginRuntimeError> {
+		self.require_not_poisoned()?;
 		let (out_data, _) = self
 			.core
 			.call_command_at(PF_Cmd_DO_DIALOG as PF_Cmd, Some(time), null_mut())
-			.map_err(|_| PluginRuntimeError::Failed)?;
+			.map_err(|code| PluginRuntimeError::Failed { code })?;
 		message_of(&out_data)
 	}
 
@@ -485,10 +559,11 @@ impl PluginInstance {
 	/// # Errors
 	/// Returns a `PluginRuntimeError` if the plugin fails to respond correctly.
 	pub fn about(&mut self) -> Result<String, PluginRuntimeError> {
+		self.require_not_poisoned()?;
 		let out_data = self
 			.core
 			.call_command(PF_Cmd_ABOUT as PF_Cmd)
-			.map_err(|_| PluginRuntimeError::Failed)?;
+			.map_err(|code| PluginRuntimeError::Failed { code })?;
 
 		message_of(&out_data)
 	}
@@ -499,13 +574,18 @@ fn message_of(out_data: &PF_OutData) -> Result<String, PluginRuntimeError> {
 	let bytes = out_data.return_msg.map(|c| c as u8);
 	match CStr::from_bytes_until_nul(&bytes) {
 		Ok(cstr) => Ok(cstr.to_string_lossy().into_owned()),
-		Err(_) => Err(PluginRuntimeError::Failed),
+		Err(_) => Err(PluginRuntimeError::UnreadableMessage),
 	}
 }
 
 impl Drop for PluginInstance {
 	fn drop(&mut self) {
-		let _ = self.core.call_command(PF_Cmd_GLOBAL_SETDOWN as PF_Cmd);
+		// A poisoned instance is never called again, not even for setdown
+		// (crash strategy, docs/crash.md §4); Rust-side state still releases
+		// normally below.
+		if !self.core.poisoned {
+			let _ = self.core.call_command(PF_Cmd_GLOBAL_SETDOWN as PF_Cmd);
+		}
 		self.core.global_data = null_mut();
 	}
 }
@@ -514,7 +594,9 @@ impl Drop for PluginInstance {
 mod tests {
 	use std::cell::RefCell;
 
-	use after_effects_sys::{A_char, PF_Err_OUT_OF_MEMORY, PF_Param_SLIDER, PF_ParamDef, PF_SliderDef};
+	use after_effects_sys::{
+		A_char, PF_Err_INVALID_INDEX, PF_Err_OUT_OF_MEMORY, PF_Param_SLIDER, PF_ParamDef, PF_SliderDef,
+	};
 
 	use super::*;
 	use crate::{
@@ -536,6 +618,7 @@ mod tests {
 	thread_local! {
 		static CALLS: RefCell<RecordedCalls> = RefCell::new(RecordedCalls::default());
 		static CHECKOUT: RefCell<Option<(PF_Err, i32, bool)>> = const { RefCell::new(None) };
+		static FAILED_CHECKOUT: RefCell<Option<(PF_Err, bool)>> = const { RefCell::new(None) };
 	}
 
 	const SENTINEL_GLOBAL_DATA: usize = 0x1234_5678;
@@ -670,6 +753,40 @@ mod tests {
 		PF_Err_NONE as PF_Err
 	}
 
+	unsafe extern "C" fn failed_checkout_plugin(
+		cmd: PF_Cmd,
+		in_data: *mut PF_InData,
+		_out_data: *mut PF_OutData,
+		_params: PF_ParamList,
+		_output: *mut PF_LayerDef,
+		_extra: *mut std::ffi::c_void,
+	) -> PF_Err {
+		let in_ref = unsafe { &*in_data };
+		if cmd == PF_Cmd_PARAMS_SETUP as PF_Cmd {
+			declare_slider(in_ref);
+		} else if cmd == PF_Cmd_ABOUT as PF_Cmd {
+			let mut def: PF_ParamDef = unsafe { std::mem::zeroed() };
+			// Pre-fill garbage so the test can see the host overwrite the slot.
+			unsafe {
+				std::ptr::write_bytes(
+					&mut def as *mut PF_ParamDef as *mut u8,
+					0xFF,
+					std::mem::size_of::<PF_ParamDef>(),
+				);
+			}
+			let checkout = in_ref.inter.checkout_param.expect("checkout_param is wired");
+			// No plugin has a parameter 99, and no command runs at time 0/30.
+			let code = unsafe { checkout(in_ref.effect_ref, 99, 0, 1, 30, &mut def) };
+			let zeroed = unsafe {
+				std::slice::from_raw_parts((&raw const def).cast::<u8>(), std::mem::size_of::<PF_ParamDef>())
+					.iter()
+					.all(|&byte| byte == 0)
+			};
+			FAILED_CHECKOUT.with(|seen| *seen.borrow_mut() = Some((code, zeroed)));
+		}
+		PF_Err_NONE as PF_Err
+	}
+
 	unsafe extern "C" fn failing_global_setup_plugin(
 		cmd: PF_Cmd,
 		_in_data: *mut PF_InData,
@@ -706,6 +823,40 @@ mod tests {
 		} else {
 			PF_Err_NONE as PF_Err
 		}
+	}
+
+	unsafe extern "C" fn failing_about_plugin(
+		cmd: PF_Cmd,
+		_in_data: *mut PF_InData,
+		_out_data: *mut PF_OutData,
+		_params: PF_ParamList,
+		_output: *mut PF_LayerDef,
+		_extra: *mut std::ffi::c_void,
+	) -> PF_Err {
+		CALLS.with(|calls| calls.borrow_mut().commands.push(cmd));
+
+		if cmd == PF_Cmd_ABOUT as PF_Cmd {
+			PF_Err_OUT_OF_MEMORY as PF_Err
+		} else {
+			PF_Err_NONE as PF_Err
+		}
+	}
+
+	unsafe extern "C" fn unterminated_message_plugin(
+		cmd: PF_Cmd,
+		_in_data: *mut PF_InData,
+		out_data: *mut PF_OutData,
+		_params: PF_ParamList,
+		_output: *mut PF_LayerDef,
+		_extra: *mut std::ffi::c_void,
+	) -> PF_Err {
+		if cmd == PF_Cmd_DO_DIALOG as PF_Cmd {
+			let out_ref = unsafe { &mut *out_data };
+			for byte in out_ref.return_msg.iter_mut() {
+				*byte = b'x' as A_char;
+			}
+		}
+		PF_Err_NONE as PF_Err
 	}
 
 	#[test]
@@ -949,6 +1100,22 @@ mod tests {
 	}
 
 	#[test]
+	fn a_failed_checkout_leaves_an_empty_parameter_in_the_slot() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+		FAILED_CHECKOUT.with(|seen| *seen.borrow_mut() = None);
+
+		let mut instance = unsafe { PluginInstance::from_entry(failed_checkout_plugin) }.expect("setup should succeed");
+		instance.about().expect("about should succeed");
+
+		let (code, zeroed) = FAILED_CHECKOUT.with(|seen| *seen.borrow()).expect("the checkout ran");
+		assert_eq!(code, PF_Err_INVALID_INDEX as PF_Err);
+		assert!(
+			zeroed,
+			"a failed checkout must read back as an empty parameter, not garbage"
+		);
+	}
+
+	#[test]
 	fn checkout_param_answers_the_value_at_the_time_asked_for() {
 		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
 		CHECKOUT.with(|seen| *seen.borrow_mut() = None);
@@ -1080,5 +1247,84 @@ mod tests {
 
 		let about = instance.about().expect("SDK_Noise about should succeed");
 		assert!(about.contains("SDK_Noise"), "unexpected about text: {about}");
+	}
+
+	#[test]
+	fn a_plugin_error_code_surfaces_in_the_failure() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let mut instance = unsafe { PluginInstance::from_entry(failing_about_plugin) }.expect("setup should succeed");
+		assert!(matches!(
+			instance.about(),
+			Err(PluginRuntimeError::Failed { code }) if code == PF_Err_OUT_OF_MEMORY as PF_Err
+		));
+	}
+
+	#[test]
+	fn an_unterminated_dialog_message_is_reported_as_unreadable() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let mut instance =
+			unsafe { PluginInstance::from_entry(unterminated_message_plugin) }.expect("setup should succeed");
+		assert!(matches!(
+			instance.open_options_dialog(Time::default()),
+			Err(PluginRuntimeError::UnreadableMessage)
+		));
+	}
+
+	#[test]
+	fn a_poisoned_instance_refuses_commands_and_skips_setdown() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
+		instance.core.poisoned = true;
+		assert!(matches!(instance.about(), Err(PluginRuntimeError::Poisoned)));
+		assert!(matches!(
+			instance.update_params_ui(Time::default()),
+			Err(PluginRuntimeError::Poisoned)
+		));
+		assert!(matches!(
+			instance.open_options_dialog(Time::default()),
+			Err(PluginRuntimeError::Poisoned)
+		));
+		assert!(matches!(
+			instance.user_changed_param(1, Time::default()),
+			Err(PluginRuntimeError::Poisoned)
+		));
+		drop(instance);
+
+		CALLS.with(|calls| {
+			assert_eq!(
+				calls.borrow().commands,
+				vec![PF_Cmd_GLOBAL_SETUP as PF_Cmd, PF_Cmd_PARAMS_SETUP as PF_Cmd,]
+			);
+		});
+	}
+
+	#[test]
+	fn a_stashed_panic_poisons_the_instance_and_resumes_as_the_original() {
+		CALLS.with(|calls| *calls.borrow_mut() = RecordedCalls::default());
+
+		let previous_hook = std::panic::take_hook();
+		std::panic::set_hook(Box::new(|_| {}));
+		let mut instance = unsafe { PluginInstance::from_entry(fake_plugin) }.expect("setup should succeed");
+		let mut context = CommandContext {
+			cmd: PF_Cmd_ABOUT as PF_Cmd,
+			instance: std::ptr::from_mut(&mut instance.core),
+			added_params: Vec::new(),
+			stashed_panic: Mutex::new(None),
+		};
+		let payload = std::panic::catch_unwind(|| panic!("callback bug")).unwrap_err();
+		context.stash_panic(payload);
+
+		let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+			instance.core.resolve_stashed_panic(&mut context)
+		}));
+		std::panic::set_hook(previous_hook);
+
+		let payload = resumed.expect_err("the stashed panic must be resumed, not swallowed");
+		assert_eq!(payload.downcast_ref::<&str>(), Some(&"callback bug"));
+		assert!(instance.core.poisoned);
+		assert!(context.take_stashed_panic().is_none(), "the stash must be drained");
 	}
 }

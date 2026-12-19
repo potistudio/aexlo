@@ -91,7 +91,7 @@ aexloは、純Rustで実装し、インプロセスのランタイムに徹し�
 - `PluginInstance`（内部の `InstanceCore`）は **poisoned** フラグを持ちます。
 - コールバック内での panic を検知した時点でインスタンスを poisoned にします（`resume_unwind` を呼ぶより前にフラグを立てます）。
 - poisoned なインスタンスの振る舞い：
-  - 以降のプラグインコマンド実行はすべて拒否し、`PluginRuntimeError::Poisoned`（仮称）を返します。
+  - 以降のプラグインコマンド実行はすべて拒否し、`PluginRuntimeError::Poisoned` を返します。
   - `Drop` 時も `PF_Cmd_GLOBAL_SETDOWN` や `PF_Cmd_SEQUENCE_SETDOWN` などのプラグイン呼び出しをスキップします。壊れた状態のプラグインを `Drop` で再度呼び出すことによる segfault や double panic を防ぐためです。
   - aexlo 自身が所有している Rust 側のメモリ・ハンドル管理領域は通常通り安全に解放します。
 

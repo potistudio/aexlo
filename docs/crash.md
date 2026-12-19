@@ -131,7 +131,7 @@ inconsistent.
   `resume_unwind`—the instance is marked poisoned.
 - A poisoned instance behaves as follows:
   - Every subsequent command call is rejected with
-    `PluginRuntimeError::Poisoned` (provisional name).
+    `PluginRuntimeError::Poisoned`.
   - `Drop` skips plugin teardown commands (`PF_Cmd_GLOBAL_SETDOWN`,
     `PF_Cmd_SEQUENCE_SETDOWN`, etc.) so dropping during unwind does not re-enter
     a half-broken plugin and trigger a segfault or double panic.

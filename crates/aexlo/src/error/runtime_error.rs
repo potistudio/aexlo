@@ -1,10 +1,22 @@
 use std::fmt::Display;
 
+use after_effects_sys::PF_Err;
+
 use crate::ParamKind;
 
 #[derive(Debug)]
 pub enum PluginRuntimeError {
-	Failed,
+	/// The plugin rejected a command with this `PF_Err`.
+	Failed {
+		/// The error code the plugin returned for the command.
+		code: PF_Err,
+	},
+	/// A command caught a panic in one of aexlo's callbacks; the instance
+	/// refuses further plugin calls, including setdown on drop (crash
+	/// strategy, docs/crash.md §4).
+	Poisoned,
+	/// The plugin left a `return_msg` that is not terminated text.
+	UnreadableMessage,
 	ParamIndexOutOfBounds {
 		index: usize,
 		count: usize,
@@ -19,7 +31,12 @@ pub enum PluginRuntimeError {
 impl Display for PluginRuntimeError {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
-			Self::Failed => write!(f, "Plugin runtime error: Failed"),
+			Self::Failed { code } => write!(f, "The plugin failed the command with error code {code}"),
+			Self::Poisoned => write!(
+				f,
+				"The instance is poisoned by an earlier panic and runs no further commands"
+			),
+			Self::UnreadableMessage => write!(f, "The plugin left a message that is not readable text"),
 			Self::ParamIndexOutOfBounds { index, count } => {
 				write!(
 					f,
